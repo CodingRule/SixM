@@ -59,7 +59,7 @@ cargo run --release -p sixm-client -- --name Alice --wander
 |---|---|
 | `crates/sixm-protocol` | Wire protocol (`src/lib.rs`) and command-line splitting (`src/command.rs`) |
 | `crates/sixm-lua` | Sandboxed Lua 5.4 runtime: `src/lib.rs`, the scheduler and script API in `src/bootstrap.lua`, the JSON bridge in `src/json.rs` |
-| `crates/sixm-server` | Dedicated server: `core.rs` (networking, sync, HTTP), `config.rs`, `manifest.rs`, `resources.rs` (resource manager and server natives), `app.rs` (startup and console commands), `main.rs` (CLI) |
+| `crates/sixm-server` | Dedicated server: `core.rs` (networking, sync, HTTP), `config.rs`, `manifest.rs`, `resources.rs` (resource manager and server natives), `db.rs` and `db.lua` (database worker and the `DB` script API), `app.rs` (startup and console commands), `main.rs` (CLI) |
 | `crates/sixm-client` | Headless client: `lib.rs` (connection and client natives), `main.rs` (CLI) |
 
 ## Making a change
@@ -93,7 +93,8 @@ cargo test --workspace
 
 - Rust 2021, formatted with `rustfmt`, free of `clippy` warnings. The minimum supported Rust version is 1.80.
 - The server and client are single-threaded (a tokio current-thread runtime). Shared state uses `Rc`, `Cell` and
-  `RefCell`; do not hold a `RefCell` borrow across a call into Lua or an `.await`.
+  `RefCell`; do not hold a `RefCell` borrow across a call into Lua or an `.await`. The database worker is a separate
+  thread that only exchanges messages with the main one.
 - Keep dependencies minimal. A new dependency needs a reason in the pull request description.
 - `unsafe` needs a `SAFETY` comment explaining why it is sound.
 - Lua, Markdown and configuration files follow `.editorconfig`: two-space indentation, LF line endings, UTF-8.

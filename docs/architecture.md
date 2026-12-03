@@ -46,6 +46,11 @@ resource's `manifest.lua`, and routes events, commands and exports between resou
 defines the server-side Lua functions (`GetPlayers`, `TriggerClientEvent`, ...). Reading `server.cfg` and the
 operator's console commands are in `config.rs` and `app.rs`.
 
+**Database** (`crates/sixm-server/src/db.rs`, `db.lua`). The `DB` script API. A call becomes a job for one worker
+thread that owns the SQLite connection; the answer comes back over a channel and is handed to the script's
+callback at the start of a later tick. Scripts get no file access: the worker refuses statements that would open
+another file, and it enforces the time and size limits.
+
 **Lua runtimes** (`crates/sixm-lua`). Each resource runs in its own Lua 5.4 state. The interpreter is the reference
 Lua 5.4 implementation, embedded through [mlua](https://github.com/mlua-rs/mlua) and compiled into the executable,
 so no system Lua is needed. Scripts are sandboxed: no `io`, no `package`, no `os.execute`, no filesystem access and
@@ -71,8 +76,9 @@ both sides. See [protocol.md](protocol.md).
 
 The server and the client are single-threaded. Each runs a tokio current-thread runtime that drives the sockets,
 the tick loop and every Lua runtime in turn, so server state needs no locks and a script never runs at the same
-time as another script. The one extra thread SixM starts reads lines from standard input and hands them to the
-main thread.
+time as another script. SixM starts two more threads, and neither runs scripts or touches server state: one reads
+lines from standard input and hands them to the main thread, and, when a database is configured, one runs SQL
+statements so that a slow statement cannot hold up the tick loop.
 
 The cost of this design is that one slow script delays everything else until it yields or the watchdog stops it.
 
@@ -84,6 +90,7 @@ The cost of this design is that one slow script delays everything else until it 
 | Async runtime | `tokio`, current-thread |
 | Networking | WebSocket over TCP (`tokio-tungstenite`), HTTP/1 with `hyper` on the same port |
 | Scripting | Lua 5.4 through `mlua`, built from the vendored Lua sources |
+| Database | SQLite through `rusqlite`, built from the bundled SQLite sources (Cargo feature `sqlite`, on by default) |
 | Packaging | Source, or native executables for Windows x64 and Linux x64 attached to each release |
 
 ## Source layout
@@ -102,6 +109,8 @@ crates/sixm-server/src/
   config.rs                   server.cfg parser
   manifest.rs                 manifest.lua parser
   resources.rs                resource manager and server-side Lua functions
+  db.rs                       database worker thread (SQLite) and its limits
+  db.lua                      the DB script API, on top of two Rust functions
   app.rs                      startup and console commands
   logger.rs                   log output
   main.rs                     sixm-server command line
@@ -111,8 +120,8 @@ crates/sixm-client/src/
 ```
 
 Tests are unit tests inside those files plus integration tests in `crates/sixm-lua/tests` and
-`crates/sixm-server/tests`. `cargo test --workspace` runs 119 of them: 8 for the protocol, 47 for the Lua runtime,
-and 64 for the server (5 unit, 10 configuration, 38 server core, 11 end-to-end with a real client).
+`crates/sixm-server/tests`. `cargo test --workspace` runs 144 of them: 8 for the protocol, 48 for the Lua runtime,
+and 88 for the server (7 unit, 13 configuration, 44 server core, 13 database, 11 end-to-end with a real client).
 
 ## Releases
 

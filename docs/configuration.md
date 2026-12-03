@@ -45,6 +45,7 @@ If there is no configuration file, the server logs a warning, uses the defaults 
 | `stop` | `stop hello` | | Take a resource back off the start list |
 | `set` | `set mykey value` | | Set a convar |
 | `sets` | `sets tags "roleplay, dev"` | | Set a convar that is also published in `/info.json` |
+| `sql_connection` | `sql_connection "sixm.db"` | none | The database resources store data in. See [Database](#database) |
 
 Less common:
 
@@ -105,6 +106,36 @@ Server scripts can change them at runtime with `SetConvar(name, value)`. Client 
 Use `sets` for values you want visible to the outside (for example `tags`), and `set` for everything else. Do not
 put secrets in `sets`. `sets tags` is special: the comma-separated value is also published as the `tags` list in
 `/info.json`.
+
+## Database
+
+Resources can store data through the [`DB` script API](scripting.md#database-server) once you name a database:
+
+```cfg
+sql_connection "sixm.db"
+```
+
+The database is an SQLite file. The server creates it if it does not exist. A relative path is resolved against
+the folder that holds `server.cfg`; `:memory:` keeps the data in memory only, which loses it when the server
+stops. Without `sql_connection` there is no database, and resources that use `DB` get errors.
+
+| Directive | Default | Purpose |
+|---|---|---|
+| `sql_connection "<file>"` | none | The SQLite database file, or `:memory:`. A `sqlite:` prefix is accepted |
+| `sql_max_pending <n>` | `64` | Calls one resource may have waiting for an answer, 1 to 100000 |
+| `sql_timeout <ms>` | `5000` | Milliseconds one call may run before it is stopped, 1 to 600000 |
+| `sql_max_rows <n>` | `10000` | Rows one call may return, 1 to 10000000 |
+| `sql_max_result_bytes <n>` | `8388608` | Bytes of row data one call may return, 1024 to 1073741824 |
+
+The `sql_*` settings are private to the server. They are not convars: `GetConvar` does not return them and
+`/info.json` does not show them, also when they are written as `set sql_connection ...`. `sets sql_connection` is
+refused with a warning. They are read once, at startup.
+
+If the database cannot be opened, the server logs an error and starts without one. Only SQLite is supported: a
+connection string for another database, such as `mysql://...`, is refused.
+
+The server executable includes SQLite; there is nothing to install. A server built from source with
+`--no-default-features` has no database support.
 
 ## Resources
 

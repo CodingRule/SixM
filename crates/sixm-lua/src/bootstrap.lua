@@ -281,6 +281,10 @@ function internal.pending()
   return sleeping
 end
 
+-- Runs a function the host kept (a callback a script handed to a native) as
+-- its own thread: internal.spawn(fn, context, source, ...).
+internal.spawn = spawn
+
 -- The runtime was destroyed while one of its calls is still on the stack:
 -- finish the function that is running, start nothing new.
 function internal.kill()

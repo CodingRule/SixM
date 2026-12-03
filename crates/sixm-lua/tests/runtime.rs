@@ -1582,6 +1582,56 @@ fn destroy_mid_dispatch_stops_the_remaining_handlers_and_threads() {
 /// Every script under `resources/` loads and runs unchanged on Lua 5.4 with
 /// the natives stubbed, and the chat resource works end to end.
 #[test]
+fn the_host_can_run_a_function_it_kept_as_its_own_thread() {
+    let env = Env::new();
+    let kept: Rc<RefCell<Vec<mlua::Function>>> = Rc::default();
+    let sink = kept.clone();
+    env.native("keep", move |_, function: mlua::Function| {
+        sink.borrow_mut().push(function);
+        Ok(())
+    });
+    env.run(
+        r#"
+        keep(function(a, b)
+          log('started', a, b, source)
+          Wait(10)
+          log('woke', source)
+        end)
+        keep(function() error('boom') end)
+    "#,
+    );
+    let callbacks = kept.borrow().clone();
+    let started = env
+        .rt
+        .spawn(&callbacks[0], "db", &Value::Integer(7), |lua| {
+            ("x", 2).into_lua_multi(lua)
+        });
+    assert!(started);
+    assert_eq!(env.logged(), vec![json!(["started", "x", 2, 7])]);
+    assert_eq!(env.rt.pending_threads(), 1);
+    env.host.clock.set(10.0);
+    env.rt.tick(10.0);
+    assert_eq!(env.logged()[1], json!(["woke", 7]));
+    assert_eq!(env.errors().len(), 0);
+
+    // An error is reported under the context the host named; the call itself succeeded.
+    assert!(env.rt.spawn(&callbacks[1], "db", &Value::Nil, |_| Ok(
+        mlua::MultiValue::new()
+    )));
+    let errors = env.errors();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].0, "db");
+    assert!(errors[0].1.contains("boom"), "{errors:?}");
+
+    // Nothing starts once the runtime is gone.
+    env.rt.destroy();
+    assert!(!env.rt.spawn(&callbacks[0], "db", &Value::Nil, |_| Ok(
+        mlua::MultiValue::new()
+    )));
+    assert_eq!(env.logged().len(), 2);
+}
+
+#[test]
 fn shipped_resources_run_unchanged() {
     fn scripts(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(dir).expect("read resources") {

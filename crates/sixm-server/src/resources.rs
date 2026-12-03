@@ -1,26 +1,32 @@
 //! Resource manager: finds resources on disk, runs their server-side Lua,
 //! hands their client-side Lua to joining players, and connects every Lua
-//! runtime to the server (events, players, commands, convars, exports).
+//! runtime to the server (events, players, commands, convars, exports, the
+//! database).
 
-use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value as Json;
-use sixm_lua::mlua::{self, Lua, Value, Variadic};
+use sixm_lua::mlua::{self, Function, Lua, MultiValue, Table, Value, Variadic};
 use sixm_lua::{lua_to_json, Host, LuaRuntime, Side};
 use sixm_protocol::command::split_command;
 use sixm_protocol::{ClientResource, ClientScript, COMMAND_EVENT};
 use tokio::sync::oneshot;
 
 use crate::core::{ConnectDecision, ConnectInfo, PlayerInfo, Server, ServerHandler};
+use crate::db::{
+    Database, Job, Outcome, Reply, SqlValue, Statement, MAX_PARAMETERS, MAX_TRANSACTION_STATEMENTS,
+};
 use crate::logger::Logger;
 use crate::manifest::{parse_manifest, MANIFEST_FILE};
 
 const MAX_SCAN_DEPTH: usize = 4;
 const MAX_COMMAND_LENGTH: usize = 512;
+/// The `DB` script API, written in Lua on top of two natives.
+const DB_LUA: &str = include_str!("db.lua");
 
 /// A console command implemented by the host rather than by a resource.
 pub type Builtin = Rc<dyn Fn(&[String], &str)>;
@@ -29,6 +35,25 @@ struct Resource {
     name: String,
     runtime: LuaRuntime,
     client_scripts: Vec<ClientScript>,
+    db: Rc<DbClient>,
+}
+
+/// One started resource as the database sees it. A restarted resource gets a
+/// new one, so an answer meant for the old Lua state is never handed to the new.
+#[derive(Default)]
+struct DbClient {
+    /// Calls that have not been answered yet.
+    in_flight: Cell<usize>,
+}
+
+/// A `DB` call the worker has not answered yet.
+struct PendingQuery {
+    resource: String,
+    client: Rc<DbClient>,
+    callback: Option<Function>,
+    /// The `source` global at the time of the call; the callback sees it again.
+    source: Value,
+    transaction: bool,
 }
 
 struct Inner {
@@ -37,6 +62,11 @@ struct Inner {
     log: Logger,
     started_at: Instant,
     convars: RefCell<BTreeMap<String, String>>,
+    /// `None` when no database is configured or it could not be opened.
+    db: RefCell<Option<Database>>,
+    /// Declared before `running`, so callbacks are dropped before their Lua states.
+    db_pending: RefCell<HashMap<u64, PendingQuery>>,
+    db_next_id: Cell<u64>,
     /// name -> folder, for every resource found on disk
     available: RefCell<BTreeMap<String, PathBuf>>,
     /// started resources, in start order
@@ -65,6 +95,9 @@ impl ResourceManager {
             log,
             started_at: Instant::now(),
             convars: RefCell::new(convars),
+            db: RefCell::new(None),
+            db_pending: RefCell::new(HashMap::new()),
+            db_next_id: Cell::new(1),
             available: RefCell::new(BTreeMap::new()),
             running: RefCell::new(Vec::new()),
             builtins: RefCell::new(BTreeMap::new()),
@@ -74,6 +107,11 @@ impl ResourceManager {
             inner: Rc::downgrade(&inner),
         }));
         ResourceManager { inner }
+    }
+
+    /// Give resources a database to reach through the `DB` script API.
+    pub fn set_database(&self, database: Database) {
+        *self.inner.db.borrow_mut() = Some(database);
     }
 
     /// Find every folder holding a manifest. `[category]` folders are looked into.
@@ -281,11 +319,14 @@ impl Inner {
         });
         let runtime = LuaRuntime::new(name, Side::Server, host)?;
         register_natives(this, runtime.lua()).map_err(|e| e.to_string())?;
+        let db = Rc::new(DbClient::default());
+        register_db(this, runtime.lua(), name, &db).map_err(|e| e.to_string())?;
 
         let resource = Rc::new(Resource {
             name: name.to_string(),
             runtime,
             client_scripts,
+            db,
         });
         // Registered before its scripts run, so they can already trigger events and call exports.
         this.running.borrow_mut().push(resource.clone());
@@ -303,6 +344,10 @@ impl Inner {
         };
         self.trigger_event("onResourceStop", &[Json::from(name)], 0, false);
         self.running.borrow_mut().retain(|r| r.name != name);
+        // Answers that are still on their way have nobody to go to.
+        self.db_pending
+            .borrow_mut()
+            .retain(|_, pending| !Rc::ptr_eq(&pending.client, &resource.db));
         resource.runtime.destroy();
         self.sync_server();
         self.log.info(format!("stopped resource {name}"));
@@ -377,6 +422,89 @@ impl Inner {
             }
         }
         false
+    }
+
+    /// Queues a `DB` call for the resource `name`. The answer reaches
+    /// `callback` through [`deliver_db`](Self::deliver_db).
+    fn submit_db(
+        &self,
+        name: &str,
+        client: &Rc<DbClient>,
+        statements: Vec<Statement>,
+        transaction: bool,
+        callback: Option<Function>,
+        source: Value,
+    ) -> Result<(), String> {
+        let db = self.db.borrow();
+        let Some(db) = db.as_ref() else {
+            return Err(
+                "no database is available (set sql_connection in server.cfg and check the log)"
+                    .to_string(),
+            );
+        };
+        let limit = db.limits().max_pending;
+        if client.in_flight.get() >= limit {
+            return Err(format!(
+                "resource \"{name}\" already has {limit} calls waiting for the database (sql_max_pending)"
+            ));
+        }
+        let id = self.db_next_id.get();
+        self.db_next_id.set(id + 1);
+        db.submit(Job {
+            id,
+            statements,
+            transaction,
+        })?;
+        client.in_flight.set(client.in_flight.get() + 1);
+        self.db_pending.borrow_mut().insert(
+            id,
+            PendingQuery {
+                resource: name.to_string(),
+                client: client.clone(),
+                callback,
+                source,
+                transaction,
+            },
+        );
+        Ok(())
+    }
+
+    /// Hands every answer the database worker has finished to the script that
+    /// asked. Called once per tick, before sleeping threads are woken.
+    fn deliver_db(&self) {
+        loop {
+            let reply = self.db.borrow().as_ref().and_then(Database::poll);
+            let Some(Reply { id, result }) = reply else {
+                return;
+            };
+            // Gone when its resource stopped in the meantime.
+            let Some(pending) = self.db_pending.borrow_mut().remove(&id) else {
+                continue;
+            };
+            let client = &pending.client;
+            client
+                .in_flight
+                .set(client.in_flight.get().saturating_sub(1));
+            let Some(resource) = self
+                .find(&pending.resource)
+                .filter(|r| Rc::ptr_eq(&r.db, client))
+            else {
+                continue;
+            };
+            let Some(callback) = pending.callback else {
+                if let Err(message) = result {
+                    self.log
+                        .error(format!("[{}] db: {message}", pending.resource));
+                }
+                continue;
+            };
+            let transaction = pending.transaction;
+            resource
+                .runtime
+                .spawn(&callback, "db", &pending.source, move |lua| {
+                    db_callback_args(lua, result, transaction)
+                });
+        }
     }
 
     /// A connected player, or the one a `playerDropped` handler is asking about.
@@ -570,6 +698,7 @@ impl ServerHandler for Hooks {
 
     fn tick(&self, _tick: u64, _dt_ms: f64) {
         if let Some(inner) = self.inner.upgrade() {
+            inner.deliver_db();
             let now = now_ms();
             for resource in inner.snapshot() {
                 resource.runtime.tick(now);
@@ -720,6 +849,189 @@ fn register_natives(inner: &Rc<Inner>, lua: &Lua) -> mlua::Result<()> {
     ));
     native!("GetHostName", |m, _lua, (), ()| Ok(m.server.name()));
     Ok(())
+}
+
+/// Installs `DB` in a server-side runtime: two natives in a private table,
+/// and `db.lua` on top of them.
+fn register_db(
+    inner: &Rc<Inner>,
+    lua: &Lua,
+    name: &str,
+    client: &Rc<DbClient>,
+) -> mlua::Result<()> {
+    let bridge = lua.create_table()?;
+    bridge.set("null", Value::NULL)?;
+
+    let weak = Rc::downgrade(inner);
+    bridge.set(
+        "ready",
+        lua.create_function(move |_, ()| {
+            Ok(weak.upgrade().is_some_and(|m| m.db.borrow().is_some()))
+        })?,
+    )?;
+
+    // submit(statements, transaction, callback) -> nil | message
+    let weak = Rc::downgrade(inner);
+    let (name, client) = (name.to_string(), client.clone());
+    bridge.set(
+        "submit",
+        lua.create_function(
+            move |lua, (statements, transaction, callback): (Table, bool, Option<Function>)| {
+                let Some(m) = weak.upgrade() else {
+                    return Ok(Some("the server is shutting down".to_string()));
+                };
+                let source = lua.globals().raw_get("source")?;
+                let outcome = db_statements(&statements).and_then(|statements| {
+                    m.submit_db(&name, &client, statements, transaction, callback, source)
+                });
+                Ok(outcome.err())
+            },
+        )?,
+    )?;
+
+    lua.load(DB_LUA).set_name("@sixm/db.lua").call(bridge)
+}
+
+/// The `{ wantsRows, sql, params }` list `db.lua` builds, as statements.
+fn db_statements(list: &Table) -> Result<Vec<Statement>, String> {
+    let count = list.raw_len();
+    if count > MAX_TRANSACTION_STATEMENTS {
+        return Err(format!(
+            "a transaction can hold at most {MAX_TRANSACTION_STATEMENTS} statements (got {count})"
+        ));
+    }
+    let lua_error = |e: mlua::Error| e.to_string();
+    let mut statements = Vec::with_capacity(count);
+    for index in 1..=count {
+        let entry: Table = list.raw_get(index).map_err(lua_error)?;
+        let wants_rows: bool = entry.raw_get(1).map_err(lua_error)?;
+        let sql: mlua::String = entry.raw_get(2).map_err(lua_error)?;
+        let Ok(sql) = sql.to_str().map(|s| s.to_string()) else {
+            return Err("the SQL text is not valid UTF-8".to_string());
+        };
+        let params = match entry.raw_get::<Option<Table>>(3).map_err(lua_error)? {
+            Some(params) => db_params(&params)?,
+            None => Vec::new(),
+        };
+        statements.push(Statement {
+            sql,
+            params,
+            wants_rows,
+        });
+    }
+    Ok(statements)
+}
+
+/// A script's parameter table as values to bind. The count is `params.n` when
+/// that is a whole number (as `table.pack` sets it), else the highest positive
+/// integer key, so a `nil` in the middle of the list is kept.
+fn db_params(params: &Table) -> Result<Vec<SqlValue>, String> {
+    let lua_error = |e: mlua::Error| e.to_string();
+    let count = match params.raw_get::<Value>("n").map_err(lua_error)? {
+        Value::Integer(n) => n,
+        Value::Number(n) if n.fract() == 0.0 => n as i64,
+        Value::Nil => {
+            let mut highest = 0;
+            for pair in params.pairs::<Value, Value>() {
+                if let (Value::Integer(key), _) = pair.map_err(lua_error)? {
+                    highest = highest.max(key);
+                }
+            }
+            highest
+        }
+        other => {
+            return Err(format!(
+                "params.n must be a whole number, got {}",
+                other.type_name()
+            ))
+        }
+    };
+    let count = usize::try_from(count)
+        .ok()
+        .filter(|count| *count <= MAX_PARAMETERS)
+        .ok_or_else(|| {
+            format!("a statement can bind 0 to {MAX_PARAMETERS} parameters (got {count})")
+        })?;
+    let mut values = Vec::with_capacity(count);
+    for index in 1..=count {
+        values.push(match params.raw_get::<Value>(index).map_err(lua_error)? {
+            Value::Nil => SqlValue::Null,
+            value if value == Value::NULL => SqlValue::Null,
+            Value::Boolean(flag) => SqlValue::Integer(i64::from(flag)),
+            Value::Integer(i) => SqlValue::Integer(i),
+            Value::Number(n) => SqlValue::Real(n),
+            Value::String(text) => match text.to_str() {
+                Ok(valid) => SqlValue::Text(valid.to_string()),
+                Err(_) => SqlValue::Blob(text.as_bytes().to_vec()),
+            },
+            other => {
+                return Err(format!(
+                    "parameter {index} is a {}: only nil, DB.NULL, booleans, numbers and strings can be bound",
+                    other.type_name()
+                ))
+            }
+        });
+    }
+    Ok(values)
+}
+
+/// The arguments of a `DB` callback: `(nil, result)` or `(message)`. A
+/// transaction's result is the list of its statements' results.
+fn db_callback_args(
+    lua: &Lua,
+    result: Result<Vec<Outcome>, String>,
+    transaction: bool,
+) -> mlua::Result<MultiValue> {
+    let outcomes = match result {
+        Ok(outcomes) => outcomes,
+        Err(message) => return message.into_lua_multi(lua),
+    };
+    let mut results = outcomes.iter().map(|outcome| db_result(lua, outcome));
+    let value = if transaction {
+        Value::Table(lua.create_sequence_from(results.collect::<mlua::Result<Vec<_>>>()?)?)
+    } else {
+        results.next().transpose()?.unwrap_or(Value::Nil)
+    };
+    (Value::Nil, value).into_lua_multi(lua)
+}
+
+/// One statement's result: a list of rows keyed by column name, or
+/// `{ affected = n, insertId = id }`. SQL NULL is `nil`: the key is absent.
+fn db_result(lua: &Lua, outcome: &Outcome) -> mlua::Result<Value> {
+    let table = match outcome {
+        Outcome::Done {
+            affected,
+            insert_id,
+        } => {
+            let done = lua.create_table_with_capacity(0, 2)?;
+            done.raw_set("affected", *affected)?;
+            done.raw_set("insertId", *insert_id)?;
+            done
+        }
+        Outcome::Rows { columns, rows } => {
+            let names = columns
+                .iter()
+                .map(|name| lua.create_string(name))
+                .collect::<mlua::Result<Vec<_>>>()?;
+            let list = lua.create_table_with_capacity(rows.len(), 0)?;
+            for (index, row) in rows.iter().enumerate() {
+                let fields = lua.create_table_with_capacity(0, names.len())?;
+                for (name, value) in names.iter().zip(row) {
+                    let value = match value {
+                        SqlValue::Null => continue,
+                        SqlValue::Integer(i) => Value::Integer(*i),
+                        SqlValue::Real(f) => Value::Number(*f),
+                        SqlValue::Text(text) => Value::String(lua.create_string(text)?),
+                        SqlValue::Blob(bytes) => Value::String(lua.create_string(bytes)?),
+                    };
+                    fields.raw_set(name, value)?;
+                }
+                list.raw_set(index + 1, fields)?;
+            }
+            list
+        }
+    };
+    Ok(Value::Table(table))
 }
 
 /// The integer a string starts with (`"30 seconds"` reads as 30).

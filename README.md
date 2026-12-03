@@ -52,9 +52,10 @@
 | ✅ | Configuration | `server.cfg` with `ensure`, convars and endpoint settings |
 | ✅ | Resource system | Server-side and client-side Lua scripts, declared in a `manifest.lua` |
 | ✅ | Scripting | Lua 5.4. Threads, local and net events (both directions), commands, exports, convars, JSON |
+| ✅ | Database for resources | Server scripts store data in an SQLite file through `DB`: parameterised statements, transactions, limits. The server does the file access |
 | ✅ | Script watchdog | A script that runs too long without yielding is stopped and the error is logged; the server keeps running |
 | ✅ | Headless client | Connects, runs client Lua, can simulate movement. For tests and bots |
-| ✅ | Standalone executables | Native `sixm-server` and `sixm-client` binaries for Windows and Linux (about 2 MB each on Windows). The Linux build is built in CI and has not been run on a real host yet |
+| ✅ | Standalone executables | Native `sixm-server` and `sixm-client` binaries for Windows and Linux (about 4 MB and 2 MB on Windows). The Linux build is built in CI and has not been run on a real host yet |
 | 🚧 | In-game client | Planned on top of the Leonida runtime. Blocked upstream: that runtime has no playable game world yet |
 | ❌ | Game-world natives | No peds, vehicles, weapons or world natives. There is no game attached to script against |
 | ❌ | UDP transport | Transport is WebSocket over TCP for now |
@@ -255,7 +256,8 @@ flowchart LR
 ```
 
 - **One port.** HTTP and WebSocket share TCP port `30120`.
-- **One thread.** A single-threaded tokio runtime drives the network, the tick loop and every Lua runtime.
+- **One thread.** A single-threaded tokio runtime drives the network, the tick loop and every Lua runtime. SQL
+  statements of the database API run on a separate worker thread.
 - **Two kinds of frames.** JSON text frames carry control messages and events. Binary frames carry packed entity
   state. The exact layout is in [docs/protocol.md](docs/protocol.md).
 - **One Lua runtime per resource.** Scripts run in a sandboxed Lua 5.4 state (the reference interpreter, embedded
@@ -294,6 +296,7 @@ ensure hello
 | `ensure <resource>` | Start a resource from `resources/` |
 | `set <key> <value>` | Set a convar, readable from Lua with `GetConvar` |
 | `sets <key> <value>` | Set a convar that is also published as server info |
+| `sql_connection "<file>"` | SQLite database file that resources store data in through `DB` |
 
 Full reference: [docs/configuration.md](docs/configuration.md).
 
@@ -339,6 +342,7 @@ on them has nothing to call into.
 - [x] Server and client core ported to Rust ([#5](https://github.com/CodingRule/SixM/issues/5))
 - [x] Watchdog for runaway scripts ([#8](https://github.com/CodingRule/SixM/issues/8))
 - [x] Linux release builds ([#11](https://github.com/CodingRule/SixM/issues/11))
+- [x] Database API for resources, SQLite ([#14](https://github.com/CodingRule/SixM/issues/14))
 - [ ] In-game client through a Leonida runtime hook (**blocked upstream**: no playable game world yet). See [docs/game-integration.md](docs/game-integration.md)
 - [ ] UDP transport ([#6](https://github.com/CodingRule/SixM/issues/6))
 - [ ] Entity ownership and vehicles
@@ -402,7 +406,7 @@ Anything that calls game natives, NUI or a framework built on them has nothing t
 
 Download the [latest release](https://github.com/CodingRule/SixM/releases) for Windows or Linux, unpack it, run
 `sixm-server` (`sixm-server.exe` on Windows), and read [docs/hosting.md](docs/hosting.md). The server is one
-small executable (about 2.3 MB on Windows); there is no runtime to install.
+small executable (about 4 MB on Windows); there is no runtime to install.
 
 ## Project layout
 

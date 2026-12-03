@@ -53,7 +53,7 @@ pub trait Host {
 
     /// A script error that nobody caught. `context` says where it happened:
     /// `load:<chunk>`, `thread`, `timeout`, `event:<name>`, `command:<name>`,
-    /// `export:<name>` or `tick`. `message` ends with a Lua traceback when one
+    /// `export:<name>`, `tick`, or the context the host gave [`LuaRuntime::spawn`]. `message` ends with a Lua traceback when one
     /// is available. A script stopped by the watchdog is reported under the
     /// context it was running in, with an "exceeded instruction limit" message.
     fn error(&self, context: &str, message: &str);
@@ -106,6 +106,7 @@ impl Budget {
 struct EntryPoints {
     tick: Function,
     pending: Function,
+    spawn: Function,
     kill: Function,
     wipe: Function,
     listening: Function,
@@ -302,6 +303,40 @@ impl LuaRuntime {
         };
         if let Err(err) = entry.fns.tick.call::<()>(now_ms) {
             self.report("tick", &err);
+        }
+    }
+
+    /// Runs `function`, a Lua function of this runtime that the host kept (a
+    /// callback a script handed to a native), in its own coroutine, so it may
+    /// `Wait`. The Lua global `source` equals `source` while it runs. An error
+    /// goes to `Host::error` under `context`. `build_args` builds the
+    /// arguments. Returns whether the function was started.
+    pub fn spawn<F>(
+        &self,
+        function: &Function,
+        context: &str,
+        source: &Value,
+        build_args: F,
+    ) -> bool
+    where
+        F: FnOnce(&Lua) -> mlua::Result<MultiValue>,
+    {
+        let Some(entry) = self.enter() else {
+            return false;
+        };
+        let run = || -> mlua::Result<()> {
+            let mut args = build_args(&self.lua)?;
+            args.push_front(source.clone());
+            args.push_front(Value::String(self.lua.create_string(context)?));
+            args.push_front(Value::Function(function.clone()));
+            entry.fns.spawn.call(args)
+        };
+        match run() {
+            Ok(()) => true,
+            Err(err) => {
+                self.report(context, &err);
+                false
+            }
         }
     }
 
@@ -624,6 +659,7 @@ fn run_bootstrap(
     Ok(EntryPoints {
         tick: internal.get("tick")?,
         pending: internal.get("pending")?,
+        spawn: internal.get("spawn")?,
         kill: internal.get("kill")?,
         wipe: internal.get("wipe")?,
         listening: internal.get("listening")?,

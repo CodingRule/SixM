@@ -48,12 +48,43 @@ pub struct Settings {
     /// Proxies whose `X-Forwarded-For` is believed, by address.
     pub trusted_proxies: Option<Vec<std::net::IpAddr>>,
     pub tags: Option<Vec<String>>,
+    /// The `sql_*` settings of the `DB` script API.
+    pub sql: SqlSettings,
+}
+
+/// Database settings. They are private to the host: unlike other settings they
+/// are never stored as convars, so no script can read them with `GetConvar`.
+#[derive(Clone, PartialEq, Default)]
+pub struct SqlSettings {
+    /// Where the database is. May hold credentials: never log or publish it.
+    pub connection: Option<String>,
+    /// Calls one resource may have waiting for an answer.
+    pub max_pending: Option<u32>,
+    /// Milliseconds one call may run.
+    pub timeout_ms: Option<u64>,
+    /// Rows one call may return.
+    pub max_rows: Option<u32>,
+    /// Bytes of row data one call may return.
+    pub max_result_bytes: Option<u64>,
+}
+
+impl std::fmt::Debug for SqlSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqlSettings")
+            .field("connection", &self.connection.as_ref().map(|_| "<set>"))
+            .field("max_pending", &self.max_pending)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("max_rows", &self.max_rows)
+            .field("max_result_bytes", &self.max_result_bytes)
+            .finish()
+    }
 }
 
 /// Result of [`apply_config`].
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct AppliedConfig {
-    /// Every convar set with `set`, `setr`, `sets` or a bare `sv_*` line.
+    /// Every convar set with `set`, `setr`, `sets` or a bare `sv_*` line. The
+    /// `sql_*` settings are not convars and are never in here.
     pub convars: BTreeMap<String, String>,
     /// Names of the convars set with `setr`, in first-seen order.
     pub replicated: Vec<String>,
@@ -272,6 +303,53 @@ fn apply_setting(settings: &mut Settings, key: &str, value: &str) -> Option<Resu
     Some(result)
 }
 
+/// The private database settings. `None` when `key` is not one of them,
+/// otherwise the validation result.
+fn apply_sql_setting(sql: &mut SqlSettings, key: &str, value: &str) -> Option<Result<(), String>> {
+    let mut number =
+        |min: i64, max: i64, store: &mut dyn FnMut(&mut SqlSettings, i64)| match parse_integer(
+            value.trim(),
+            min,
+            max,
+        ) {
+            Some(n) => {
+                store(sql, n);
+                Ok(())
+            }
+            None => Err(format!(
+                "{key} must be an integer between {min} and {max} (got \"{value}\")"
+            )),
+        };
+    Some(match key {
+        "sql_connection" => {
+            if value.trim().is_empty() {
+                Err("sql_connection must not be empty".to_string())
+            } else {
+                sql.connection = Some(value.trim().to_string());
+                Ok(())
+            }
+        }
+        "sql_max_pending" => number(1, 100_000, &mut |s, n| s.max_pending = Some(n as u32)),
+        "sql_timeout" => number(1, 600_000, &mut |s, n| s.timeout_ms = Some(n as u64)),
+        "sql_max_rows" => number(1, 10_000_000, &mut |s, n| s.max_rows = Some(n as u32)),
+        "sql_max_result_bytes" => number(1024, 1 << 30, &mut |s, n| {
+            s.max_result_bytes = Some(n as u64)
+        }),
+        _ => return None,
+    })
+}
+
+fn is_sql_setting(key: &str) -> bool {
+    matches!(
+        key,
+        "sql_connection"
+            | "sql_max_pending"
+            | "sql_timeout"
+            | "sql_max_rows"
+            | "sql_max_result_bytes"
+    )
+}
+
 fn is_setting_convar(key: &str) -> bool {
     matches!(
         key,
@@ -294,6 +372,20 @@ enum ConvarKind {
 
 fn set_convar(cfg: &mut AppliedConfig, line: usize, key: &str, value: String, kind: ConvarKind) {
     let lower = key.to_lowercase();
+    if is_sql_setting(&lower) {
+        // Host-only: applied, but never stored where a script or `/info.json` could read it.
+        let result = if kind == ConvarKind::Public {
+            Err(format!(
+                "{lower} is private and cannot be published with sets: use \"{lower} <value>\""
+            ))
+        } else {
+            apply_sql_setting(&mut cfg.settings.sql, &lower, &value).unwrap_or(Ok(()))
+        };
+        if let Err(message) = result {
+            cfg.errors.push(ConfigError { line, message });
+        }
+        return;
+    }
     match kind {
         ConvarKind::Private => {}
         ConvarKind::Replicated => {
@@ -382,7 +474,7 @@ pub fn apply_config(commands: &[Command]) -> AppliedConfig {
             // Accepted for familiarity; SixM only listens on TCP (WebSocket).
             "endpoint_add_udp" => {}
             // Bare form: `sv_hostname "My Server"`.
-            _ if is_setting_convar(name) => {
+            _ if is_setting_convar(name) || is_sql_setting(name) => {
                 if args.is_empty() {
                     error(&mut cfg, format!("{name} expects a value"));
                 } else {

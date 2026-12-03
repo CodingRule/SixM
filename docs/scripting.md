@@ -5,7 +5,7 @@ client (today, the headless client). Each resource gets its own Lua runtime on e
 
 > [!NOTE]
 > There are no game-world natives. SixM is not attached to a game yet, so there is nothing to spawn, drive or shoot.
-> The API below covers threads, events, players, commands, convars and exports.
+> The API below covers threads, events, players, commands, convars, exports and a database.
 
 **Availability column:** `S` = server scripts, `C` = client scripts, `S C` = both.
 
@@ -17,6 +17,7 @@ client (today, the headless client). Each resource gets its own Lua runtime on e
 - [Commands](#commands)
 - [Convars](#convars)
 - [Exports](#exports)
+- [Database (server)](#database-server)
 - [Utilities](#utilities)
 - [Values that cross a boundary](#values-that-cross-a-boundary)
 - [Sandbox](#sandbox)
@@ -307,6 +308,137 @@ resource that is not running, or one that does not exist, raises an error, and s
 An export call returns one value: the export's first result. Arguments and the result are copied, not shared: see
 the next section.
 
+## Database (server)
+
+Server scripts can keep data in an SQL database through `DB`. The server does the reading and writing; a script
+never opens a file or a connection. The database is [SQLite](https://www.sqlite.org/lang.html), stored in the one
+file the operator names with [`sql_connection`](configuration.md#database). `DB` does not exist in client scripts.
+
+| Function | Avail. | Description |
+|---|:-:|---|
+| `DB.query(sql, params, callback)` | S | Run a statement and pass its rows to `callback(err, rows)` |
+| `DB.execute(sql, params, callback)` | S | Run a statement and pass `callback(err, result)`, where `result` is `{ affected = n, insertId = id }` |
+| `DB.transaction(fn, callback)` | S | Run several statements as one unit: all of them, or none. `callback(err, results)` |
+| `DB.await.query(sql, params)` | S | Like `DB.query`, but waits and returns the rows. Raises an error if the statement fails |
+| `DB.await.execute(sql, params)` | S | Like `DB.execute`, but waits and returns the result |
+| `DB.await.transaction(fn)` | S | Like `DB.transaction`, but waits and returns the results |
+| `DB.NULL` | S | A parameter value that binds SQL `NULL` |
+| `DB.ready()` | S | `true` when a database is configured and open |
+
+```lua
+-- Tables are the resource's own business: create them when it starts.
+DB.execute([[
+  CREATE TABLE IF NOT EXISTS accounts (
+    owner TEXT PRIMARY KEY,
+    balance INTEGER NOT NULL DEFAULT 0
+  )
+]])
+
+RegisterCommand('balance', function(source)
+  local owner = GetPlayerIdentifiers(source)[1]
+  DB.query('SELECT balance FROM accounts WHERE owner = ?', { owner }, function(err, rows)
+    if err then return print('could not read the balance: ' .. err) end
+    local balance = rows[1] and rows[1].balance or 0
+    TriggerClientEvent('chat:message', source, 'bank', 'Balance: ' .. balance)
+  end)
+end)
+```
+
+**Calls do not block.** A call hands the statement to a database thread and returns at once. The answer arrives on
+a later tick, and the callback then runs as its own thread, so it may call `Wait`. Inside it, `source` is what it
+was where the call was made. `params` and `callback` are optional, and the callback may be given in place of
+`params`. Statements run one at a time, in the order the calls were made, across all resources.
+
+**Waiting for the answer.** In a thread, event handler, command, export or timeout, the `DB.await` functions do
+the same work and return the answer instead of taking a callback:
+
+```lua
+CreateThread(function()
+  local rows = DB.await.query('SELECT owner, balance FROM accounts ORDER BY balance DESC LIMIT ?', { 10 })
+  for i, row in ipairs(rows) do
+    print(i, row.owner, row.balance)
+  end
+
+  local ok, err = pcall(DB.await.execute, 'INSERT INTO accounts (owner) VALUES (?)', { 'ip:127.0.0.1' })
+  if not ok then print('insert failed: ' .. err) end
+end)
+```
+
+**Parameters.** Write `?` where a value goes and pass the values in a list, in order. Never build SQL by joining
+strings with values from players: that is how SQL injection happens. One call runs one statement; text with two
+statements separated by `;` is refused.
+
+| Lua value | Bound as |
+|---|---|
+| `nil`, `DB.NULL` | `NULL` |
+| Booleans | `1` and `0` (SQLite has no boolean type) |
+| Integers | 64-bit integer |
+| Floats | Floating-point number |
+| Strings | Text, or a blob when the string is not valid UTF-8 |
+
+Anything else (a table, a function) raises an error.
+
+> [!IMPORTANT]
+> Lua cannot see a `nil` at the end of a list: `{ 'Alice', nil }` is a list of one value. A statement that expects
+> two then fails with "2 parameter(s) but 1 were given". Write `{ 'Alice', DB.NULL }`, or state the count with
+> `{ 'Alice', nil, n = 2 }` (`table.pack` does this for you). A `nil` in the middle of the list is fine.
+
+**Rows.** `rows` is a list; each row is a table keyed by column name. Integers, floats and text arrive as Lua
+integers, floats and strings, and a blob arrives as a string. A column that is `NULL` is absent from its row
+(`row.note == nil`). Give computed columns a name with `AS`, as in `SELECT COUNT(*) AS n`.
+
+**`affected` and `insertId`.** `affected` is the number of rows the statement inserted, updated or deleted, `0` for
+anything else. `insertId` is the row id of the most recent `INSERT` on the database, so read it only in the result
+of an `INSERT`.
+
+**Transactions.** The function you pass receives `tx` and lists statements with `tx.query` and `tx.execute`. It
+runs immediately and only records them: no result is available inside it. The statements then run in order as one
+transaction. If one fails, none of them takes effect, and `err` names the statement that failed.
+
+```lua
+DB.transaction(function(tx)
+  tx.execute('UPDATE accounts SET balance = balance - ? WHERE owner = ?', { 50, from })
+  tx.execute('UPDATE accounts SET balance = balance + ? WHERE owner = ?', { 50, to })
+  tx.query('SELECT owner, balance FROM accounts WHERE owner IN (?, ?)', { from, to })
+end, function(err, results)
+  if err then return print('transfer failed: ' .. err) end
+  -- results[1] and results[2] are { affected, insertId }; results[3] is a list of rows.
+end)
+```
+
+A `CHECK (balance >= 0)` constraint on the column makes the transfer above fail, and leave both accounts alone,
+when the sender cannot pay. Do not send `BEGIN` and `COMMIT` as separate calls: a transaction left open by one call
+is rolled back when that call ends.
+
+**Errors.** There are two kinds:
+
+- A statement that fails (bad SQL, a broken constraint, a limit below) reports through `err`, a string. `rows` or
+  `result` is then `nil`. The `DB.await` functions raise it instead. If the call had no callback, the error is
+  logged.
+- A call that could not be queued raises an error where it is made: wrong argument types, no database
+  (`DB.ready()` is `false`), or too many calls of this resource still waiting for their answer.
+
+**Limits.** They protect the server from one resource. The operator can change them in
+[`server.cfg`](configuration.md#database).
+
+| Limit | Default | What happens beyond it |
+|---|---|---|
+| Calls of one resource waiting for an answer | 64 | The next call raises an error |
+| Time one call may run (a transaction counts as one call) | 5 seconds | It is stopped and fails with "timed out" |
+| Rows one call may return | 10,000 | The call fails. Use `LIMIT`, or `DB.execute` when you do not need the rows |
+| Row data one call may return | 8 MiB | The call fails |
+| Statements in one transaction | 1,000 | The call raises an error |
+
+**What to know before relying on it:**
+
+- **All resources share one database.** There are no per-resource namespaces or permissions: any resource can read
+  and change any table. Prefix your table names with your resource's name, and only run resources you trust.
+- A resource that stops gets no more answers. Statements it already sent still run.
+- Statements cannot reach other files: `ATTACH DATABASE`, `VACUUM INTO` and `load_extension` are refused.
+- Nothing is migrated for you. Create and change your tables with your own `CREATE TABLE IF NOT EXISTS` and
+  `ALTER TABLE` statements.
+- SQLite is the only database supported. There is no MySQL or MariaDB driver.
+
 ## Utilities
 
 | Function | Avail. | Description |
@@ -381,7 +513,8 @@ Scripts run in a real Lua 5.4 interpreter with a reduced standard library:
 - available: the base functions, `coroutine`, `table`, `string`, `utf8`, `math`
 - `os` has only `os.time`, `os.clock`, `os.date` and `os.difftime`
 - `debug` has only `debug.traceback`
-- no `io` library, no `os.execute`, no filesystem access from scripts
+- no `io` library, no `os.execute`, no filesystem access from scripts. Server scripts store data through
+  [`DB`](#database-server), where the server does the file access for them
 - no `package` library: `require` raises an error, and `dofile` and `loadfile` do not exist. Split a resource into
   several files by listing them in its [manifest](resources.md)
 - `load` accepts Lua source text only, not precompiled bytecode
