@@ -140,6 +140,7 @@ frobnicate 1 2
                 "eu".to_string(),
                 "drift".to_string()
             ]),
+            ..Settings::default()
         }
     );
     assert_eq!(cfg.resources, ["chat", "spawn"]);
@@ -293,4 +294,65 @@ fn logger_plain_output_level_filtering_children_and_streams() {
 
     Logger::silent().child("x").info("ignored");
     assert_eq!(Logger::silent().level(), Level::Silent);
+}
+
+#[test]
+fn sql_settings_are_applied_but_never_become_convars() {
+    let applied = apply_config(
+        &parse_config(
+            "sql_connection \"data/sixm.db\"\nset SQL_Max_Pending 8\nsetr sql_timeout 250\n\
+             sql_max_rows 500\nsql_max_result_bytes 65536\nset other 1",
+        )
+        .commands,
+    );
+    assert_eq!(applied.errors, []);
+    assert_eq!(applied.unknown, []);
+    let sql = &applied.settings.sql;
+    assert_eq!(sql.connection.as_deref(), Some("data/sixm.db"));
+    assert_eq!(sql.max_pending, Some(8));
+    assert_eq!(sql.timeout_ms, Some(250));
+    assert_eq!(sql.max_rows, Some(500));
+    assert_eq!(sql.max_result_bytes, Some(65536));
+    // Nothing a script (GetConvar) or a client (replicated) could read.
+    assert_eq!(
+        applied.convars.keys().collect::<Vec<_>>(),
+        ["other"],
+        "{:?}",
+        applied.convars
+    );
+    assert!(applied.replicated.is_empty());
+    assert!(applied.info_vars.is_empty());
+}
+
+#[test]
+fn sql_settings_cannot_be_published_and_are_validated() {
+    let applied = apply_config(
+        &parse_config(
+            "sets sql_connection \"mysql://root:hunter2@db/sixm\"\nsql_timeout 0\n\
+             sql_max_rows many\nsql_connection \"\"\nsql_max_pending",
+        )
+        .commands,
+    );
+    let messages: Vec<&str> = applied.errors.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "sql_connection is private and cannot be published with sets: use \"sql_connection <value>\"",
+            "sql_timeout must be an integer between 1 and 600000 (got \"0\")",
+            "sql_max_rows must be an integer between 1 and 10000000 (got \"many\")",
+            "sql_connection must not be empty",
+            "sql_max_pending expects a value",
+        ]
+    );
+    assert_eq!(applied.settings, Settings::default());
+    assert!(applied.info_vars.is_empty());
+    assert!(applied.convars.is_empty());
+}
+
+#[test]
+fn the_connection_string_is_not_printed_with_the_settings() {
+    let settings = settings_of("sql_connection \"mysql://root:hunter2@db/sixm\"");
+    let printed = format!("{settings:?}");
+    assert!(!printed.contains("hunter2"), "{printed}");
+    assert!(printed.contains("<set>"), "{printed}");
 }

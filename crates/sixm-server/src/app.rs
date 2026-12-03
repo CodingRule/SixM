@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use crate::config::{apply_config, parse_config};
+use crate::config::{apply_config, parse_config, SqlSettings};
 use crate::core::{Server, ServerOptions};
+use crate::db::{Database, Limits};
 use crate::logger::Logger;
 use crate::resources::ResourceManager;
 
@@ -42,6 +43,7 @@ impl App {
             ..ServerOptions::default()
         };
         let mut convars = BTreeMap::new();
+        let mut sql = SqlSettings::default();
         // None = no configuration file: start everything that is found.
         let ensure: Option<Vec<String>>;
 
@@ -89,6 +91,7 @@ impl App {
                 if let Some(v) = s.tags {
                     server_options.tags = v;
                 }
+                sql = s.sql;
                 server_options.vars = applied.info_vars.into_iter().collect();
                 convars = applied.convars.into_iter().collect();
                 ensure = Some(applied.resources);
@@ -113,6 +116,23 @@ impl App {
             log.clone(),
             convars,
         );
+        if let Some(connection) = sql.connection.as_deref() {
+            // A relative database path is next to the configuration file.
+            let base = options
+                .config_path
+                .as_deref()
+                .and_then(Path::parent)
+                .unwrap_or(Path::new("."));
+            match Database::open(connection, base, database_limits(&sql)) {
+                Ok(database) => {
+                    resources.set_database(database);
+                    log.info("database ready (SQLite)");
+                }
+                Err(e) => log.error(format!(
+                    "database not available: {e}; resources that use DB will get errors"
+                )),
+            }
+        }
         let found = resources.scan();
         log.info(format!(
             "found {} resource(s) in {}",
@@ -273,6 +293,24 @@ impl App {
             });
         }
     }
+}
+
+/// The `sql_*` limits from the configuration, over the defaults.
+fn database_limits(sql: &SqlSettings) -> Limits {
+    let mut limits = Limits::default();
+    if let Some(n) = sql.max_pending {
+        limits.max_pending = n as usize;
+    }
+    if let Some(ms) = sql.timeout_ms {
+        limits.timeout = std::time::Duration::from_millis(ms);
+    }
+    if let Some(n) = sql.max_rows {
+        limits.max_rows = n as usize;
+    }
+    if let Some(n) = sql.max_result_bytes {
+        limits.max_result_bytes = usize::try_from(n).unwrap_or(usize::MAX);
+    }
+    limits
 }
 
 fn file_name(path: &Path) -> String {

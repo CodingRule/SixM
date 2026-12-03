@@ -2,11 +2,12 @@
 
 pub mod config;
 pub mod core;
+pub mod db;
 pub mod logger;
 
 pub use crate::config::{
     apply_config, load_config, parse_config, AppliedConfig, Command, ConfigError, LoadedConfig,
-    ParsedConfig, Settings,
+    ParsedConfig, Settings, SqlSettings,
 };
 pub use crate::core::{
     ConnectDecision, ConnectInfo, PlayerInfo, Server, ServerHandler, ServerOptions,

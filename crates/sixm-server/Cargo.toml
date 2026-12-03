@@ -7,6 +7,11 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+default = ["sqlite"]
+# The SQLite driver behind the `DB` script API. Without it the server has no database support.
+sqlite = ["dep:rusqlite"]
+
 [dependencies]
 sixm-protocol.workspace = true
 sixm-lua.workspace = true
@@ -21,6 +26,9 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 # Local wall-clock time for log lines (std only offers UTC).
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# SQLite, compiled from the bundled source so the executable needs no system library.
+# "hooks" provides the authorizer (no ATTACH) and the progress handler (query timeout).
+rusqlite = { version = "0.37", optional = true, features = ["bundled", "hooks"] }
 
 [dev-dependencies]
 sixm-client = { path = "../sixm-client" }

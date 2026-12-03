@@ -8,7 +8,7 @@ public: SixM is pre-alpha.
 - A machine that stays on, running 64-bit Windows or Linux. Use the release archive for your system, or build from
   source on any system with a Rust toolchain (see the [README](../README.md#quick-start)).
 - One **TCP** port, `30120` by default. HTTP and the game connection share it. No UDP port is used.
-- Little else. `sixm-server` is a single executable (about 2.3 MB on Windows) with nothing to install beside it,
+- Little else. `sixm-server` is a single executable (about 4 MB on Windows) with nothing to install beside it,
   and a full 32-player server measured about 13 MB of memory on a Windows desktop PC.
 
 > [!NOTE]
@@ -185,6 +185,18 @@ have to reconnect to get new client code.
 Monitoring tools can poll `/dynamic.json` for the player count and `/players.json` for names and pings. Those
 endpoints are public and unauthenticated; they never include addresses.
 
+## The database
+
+Resources that store data need `sql_connection` in `server.cfg` (see
+[configuration.md](configuration.md#database)). With `sql_connection "sixm.db"` the data is one SQLite file next to
+`server.cfg`.
+
+- **Back it up.** Stop the server and copy the file. While the server runs, copy it with SQLite's own tools
+  (`sqlite3 sixm.db ".backup backup.db"`), not with a plain file copy, which can catch a half-written change.
+- **Keep it on a local disk.** SQLite's file locking is not reliable on network shares.
+- The account the server runs as needs to write to the file and to its folder.
+- Every resource can read and change every table. Only run resources you trust.
+
 ## What has been tested
 
 | Scenario | Result |
@@ -194,6 +206,7 @@ endpoints are public and unauthenticated; they never include addresses.
 | A client through a TLS reverse proxy with `--secure` | Worked with 0.1. **Not tested again** since the client was rewritten in Rust |
 | Players joining from another machine or across the internet | **Not tested yet** |
 | More than 32 players | **Not tested.** Position sync compares every player with every other, so cost grows quickly |
+| The database with real load | **Not tested** beyond the automated tests, which use small tables |
 | The Linux executables and the systemd unit above | **Not run on a real host.** The Linux build and its test suite pass in CI |
 
 ## Limits to know before going public
@@ -201,6 +214,8 @@ endpoints are public and unauthenticated; they never include addresses.
 - **No accounts and no bans.** A player's only identifier is their IP address, names are not unique, and `kick` does
   not stop someone from rejoining ([#9](https://github.com/CodingRule/SixM/issues/9)). A resource can refuse
   connections in `playerConnecting`.
+- **One database, shared by all resources.** There are no per-resource permissions, and statements run one at a
+  time: a slow statement makes the other resources' statements wait, up to `sql_timeout`.
 - **No server list.** Players need your address.
 - **Client state is trusted.** Positions are checked for being valid numbers, not for being possible.
 - **A bad script can still hurt.** The watchdog stops a script that runs 50,000,000 Lua instructions without
