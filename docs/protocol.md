@@ -24,7 +24,7 @@ else changed. Version 1 clients (SixM 0.1 and 0.2) are refused with a `reject` t
 
 | Constant | Value | Meaning |
 |---|---|---|
-| `PROTOCOL_VERSION` | `1` | Sent by the client in `hello` |
+| `PROTOCOL_VERSION` | `2` | Sent by the client in `hello` |
 | `DEFAULT_PORT` | `30120` | |
 | `MAX_NAME_LENGTH` | `32` | Player names are cut to this many characters |
 | `MAX_EVENT_NAME_LENGTH` | `128` | Maximum event name length, in UTF-16 code units. An empty name is invalid too |

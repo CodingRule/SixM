@@ -9,5 +9,6 @@
 /third_party/
 /cache/
 
-# Local editor and preview settings
-/.claude/
+# Local editor and preview settings. The skills folder is shared: see CLAUDE.md.
+/.claude/*
+!/.claude/skills/
