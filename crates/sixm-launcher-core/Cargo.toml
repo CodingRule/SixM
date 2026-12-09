@@ -7,6 +7,13 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+# A stand-in for a game runtime, for tests/runtime.rs only. It runs no game.
+[[bin]]
+name = "sixm-stand-in-runtime"
+path = "tests/support/stand_in_runtime.rs"
+test = false
+doc = false
+
 [dependencies]
 sixm-client.workspace = true
 sixm-master.workspace = true

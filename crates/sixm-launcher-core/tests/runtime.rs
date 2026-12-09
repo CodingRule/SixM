@@ -1,5 +1,5 @@
 //! The runtime adapter, end to end, against a stand-in program
-//! (`examples/stand_in_runtime.rs`). No real runtime and no game are involved.
+//! (`tests/support/stand_in_runtime.rs`). No real runtime and no game are involved.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -8,13 +8,9 @@ use std::time::{Duration, Instant};
 use sixm_launcher_core::runtime::larp::{GIMZZY_MARK, PROGRAM, TITLE_EXE};
 use sixm_launcher_core::{Effect, Event, Launcher, Level};
 
-/// The stand-in, built by cargo next to the tests.
+/// The stand-in, built by cargo for these tests.
 fn stand_in() -> PathBuf {
-    let test = std::env::current_exe().unwrap();
-    let examples = test.parent().unwrap().parent().unwrap().join("examples");
-    let program = examples.join(format!("stand_in_runtime{}", std::env::consts::EXE_SUFFIX));
-    assert!(program.is_file(), "{} is not built", program.display());
-    program
+    PathBuf::from(env!("CARGO_BIN_EXE_sixm-stand-in-runtime"))
 }
 
 struct World {

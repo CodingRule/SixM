@@ -1,4 +1,4 @@
-//! A stand-in for a game runtime, used by `tests/runtime.rs`.
+//! A stand-in for a game runtime, used by `tests/runtime.rs` and built only for it.
 //!
 //! It takes the command line the launcher gives a real runtime, prints what
 //! it was given and ends. It runs no game and contains nothing of one. What

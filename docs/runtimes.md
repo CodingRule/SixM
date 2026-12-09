@@ -162,7 +162,7 @@ treats it as the less certain choice and says when a folder does not look like w
 | Reading the release from `BUILD.txt`, the game folder from `game-dir.txt` | ✅ Tested, against files written by the tests. LARP's real `BUILD.txt` was not seen |
 | Telling LARP and GIMZZY apart (`COPYRIGHT-GIMZZY.txt`) | ✅ Tested the same way |
 | Building the command line and environment | ✅ Tested against the spelling in LARP's source |
-| Starting, showing output, log files, stopping, ending codes | ✅ Tested end to end with a stand-in program ([`examples/stand_in_runtime.rs`](../crates/sixm-launcher-core/examples/stand_in_runtime.rs)) |
+| Starting, showing output, log files, stopping, ending codes | ✅ Tested end to end with a stand-in program ([`tests/support/stand_in_runtime.rs`](../crates/sixm-launcher-core/tests/support/stand_in_runtime.rs)) |
 | Development mode | ✅ Tested for what the launcher does. 🧪 Not tried next to a running game |
 | Starting a real LARP or GIMZZY package | ❌ Never done |
 | Any release older or newer than the ones read | ❌ Unknown; the launcher warns |
