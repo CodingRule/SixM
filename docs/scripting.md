@@ -209,11 +209,15 @@ end
 Lua integers are signed 64-bit, so a model key of 2^63 or more comes back negative, with the same bits. Compare it
 with a hexadecimal literal (`GetPlayerModel(id) == 0xDEADBEEFCAFEF00D`) or print it with `('%x'):format(model)`.
 
+A player's position, heading, velocity, model and flags are **whatever that player's client sent**. The server
+checks that they are well-formed numbers and nothing more, so a modified client can report itself anywhere, in
+any model, alive when it is dead. Do not grant, punish or pay out on them alone.
+
 `GetPlayerCoords` returns a plain table, not a `vector3`. Wrap it if you want vector arithmetic:
 `vector3(pos.x, pos.y, pos.z)`. A player who has not reported a position yet is at `0, 0, 0`.
 
-Positions and headings are reported by clients. There is no server-authoritative validation yet, so do not treat
-them as proof of anything.
+Positions, headings, velocities, models and flags are reported by clients. There is no server-authoritative
+validation yet, so do not treat them as proof of anything.
 
 ## Local player and others (client)
 

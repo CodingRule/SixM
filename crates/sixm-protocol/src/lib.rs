@@ -31,20 +31,24 @@ pub mod bin {
 
 /// Bit flags in [`EntityState::flags`].
 pub mod flags {
-    pub const IN_VEHICLE: u16 = 1 << 0;
-    pub const AIMING: u16 = 1 << 1;
-    pub const SHOOTING: u16 = 1 << 2;
-    pub const DEAD: u16 = 1 << 3;
-    pub const SPRINTING: u16 = 1 << 4;
+    /// Each flag is written once, here: its constant and its entry in [`NAMED`] both come from this list.
+    macro_rules! state_flags {
+        ($($name:ident = bit $bit:literal;)*) => {
+            $(pub const $name: u16 = 1 << $bit;)*
 
-    /// Every flag with its name, for scripts (`PlayerFlags.IN_VEHICLE`).
-    pub const NAMED: [(&str, u16); 5] = [
-        ("IN_VEHICLE", IN_VEHICLE),
-        ("AIMING", AIMING),
-        ("SHOOTING", SHOOTING),
-        ("DEAD", DEAD),
-        ("SPRINTING", SPRINTING),
-    ];
+            /// Every flag with its name, for scripts (`PlayerFlags.IN_VEHICLE`).
+            pub const NAMED: [(&str, u16); [$(stringify!($name)),*].len()] =
+                [$((stringify!($name), $name)),*];
+        };
+    }
+
+    state_flags! {
+        IN_VEHICLE = bit 0;
+        AIMING = bit 1;
+        SHOOTING = bit 2;
+        DEAD = bit 3;
+        SPRINTING = bit 4;
+    }
 }
 
 /// x y z | heading | vx vy vz | model | flags
@@ -282,6 +286,26 @@ pub fn sanitize_name(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_flag_is_one_bit_of_its_own_and_has_a_name() {
+        let mut seen = 0u16;
+        for (index, (name, bit)) in super::flags::NAMED.iter().enumerate() {
+            assert_eq!(bit.count_ones(), 1, "{name} is not a single bit");
+            assert_eq!(seen & bit, 0, "{name} shares its bit with another flag");
+            assert!(
+                super::flags::NAMED[..index]
+                    .iter()
+                    .all(|(other, _)| other != name),
+                "{name} is named twice"
+            );
+            seen |= bit;
+        }
+        // The flags fill the low bits with no gap, as docs/protocol.md lists them.
+        assert_eq!(seen, (1 << super::flags::NAMED.len()) - 1);
+        assert_eq!(super::flags::IN_VEHICLE, 1);
+        assert_eq!(super::flags::SPRINTING, 16);
+    }
+
     use super::*;
 
     fn sample() -> EntityState {
