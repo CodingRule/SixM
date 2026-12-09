@@ -733,6 +733,24 @@ fn register_natives(inner: &Rc<Inner>, lua: &Lua) -> mlua::Result<()> {
     native!("GetPlayerHeading", |c, _lua, id, Value| Ok(c
         .state_of(player_id(&id))
         .map_or(0.0, |s| s.heading)));
+    native!("GetPlayerVelocity", |c, lua, id, Value| {
+        let Some(s) = c.state_of(player_id(&id)) else {
+            return Ok(Value::Nil);
+        };
+        let velocity = lua.create_table()?;
+        velocity.set("x", s.vx)?;
+        velocity.set("y", s.vy)?;
+        velocity.set("z", s.vz)?;
+        Ok(Value::Table(velocity))
+    });
+    // Lua integers are signed 64-bit: a key of 2^63 or more reads as negative, bit for bit the same.
+    native!("GetPlayerModel", |c, _lua, id, Value| Ok(c
+        .state_of(player_id(&id))
+        .map_or(0, |s| s.model as i64)));
+    native!("GetPlayerFlags", |c, _lua, id, Value| Ok(c
+        .state_of(player_id(&id))
+        .map_or(0, |s| s.flags)));
+    globals.set("PlayerFlags", lua.create_table_from(flags::NAMED)?)?;
     native!("IsPlayerStreamed", |c, _lua, id, Value| Ok(c
         .state_of(player_id(&id))
         .is_some()));

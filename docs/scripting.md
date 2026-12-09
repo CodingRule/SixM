@@ -180,6 +180,9 @@ be passed in events.
 | `GetPlayerEndpoint(id)` | S | The player's network endpoint as `address:port`, or `nil` for an unknown id |
 | `GetPlayerCoords(id)` | S | The player's position as a table with `x`, `y` and `z`, or `nil` for an unknown id |
 | `GetPlayerHeading(id)` | S | The player's heading in degrees (`0.0` for an unknown id) |
+| `GetPlayerVelocity(id)` | S | The player's velocity as a table with `x`, `y` and `z`, or `nil` for an unknown id |
+| `GetPlayerModel(id)` | S | The player's 64-bit model key as an integer (`0` when unknown or for an unknown id) |
+| `GetPlayerFlags(id)` | S | The player's state flags as a bitmask, see `PlayerFlags` below (`0` for an unknown id) |
 | `DropPlayer(id, reason)` | S | Disconnects the player with `reason` |
 
 Player ids start at 1; a new player gets the lowest free id. Functions that take an id accept a number or a string
@@ -193,6 +196,18 @@ end
 
 DropPlayer(3, 'Kicked by an admin')
 ```
+
+`PlayerFlags` names the bits of `GetPlayerFlags`, on both sides: `IN_VEHICLE`, `AIMING`, `SHOOTING`, `DEAD` and
+`SPRINTING` ([protocol.md](protocol.md#stateflags)). Test one with Lua's `&`:
+
+```lua
+if GetPlayerFlags(id) & PlayerFlags.IN_VEHICLE ~= 0 then
+  print(GetPlayerName(id) .. ' is driving')
+end
+```
+
+Lua integers are signed 64-bit, so a model key of 2^63 or more comes back negative, with the same bits. Compare it
+with a hexadecimal literal (`GetPlayerModel(id) == 0xDEADBEEFCAFEF00D`) or print it with `('%x'):format(model)`.
 
 `GetPlayerCoords` returns a plain table, not a `vector3`. Wrap it if you want vector arithmetic:
 `vector3(pos.x, pos.y, pos.z)`. A player who has not reported a position yet is at `0, 0, 0`.
@@ -213,6 +228,9 @@ them as proof of anything.
 | `GetPlayerName(id)` | C | Name of a player, or `nil` for an unknown id |
 | `GetPlayerCoords(id)` | C | Position of a player, or `nil` while that player is out of streaming range |
 | `GetPlayerHeading(id)` | C | Heading of a player (`0.0` while that player is out of streaming range) |
+| `GetPlayerVelocity(id)` | C | Velocity of a player as a table with `x`, `y` and `z`, or `nil` while that player is out of streaming range |
+| `GetPlayerModel(id)` | C | Model key of a player as an integer (`0` when unknown or while out of streaming range) |
+| `GetPlayerFlags(id)` | C | State flags of a player as a bitmask, see `PlayerFlags` (`0` while out of streaming range) |
 | `IsPlayerStreamed(id)` | C | Whether that player's state is currently being sent to this client. Always `true` for the local player |
 | `GetPing()` | C | Round trip to the server in milliseconds, or `-1` before the first measurement |
 | `GetServerName()` | C | The server's name (`sv_hostname`) |

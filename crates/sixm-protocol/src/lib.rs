@@ -36,6 +36,15 @@ pub mod flags {
     pub const SHOOTING: u16 = 1 << 2;
     pub const DEAD: u16 = 1 << 3;
     pub const SPRINTING: u16 = 1 << 4;
+
+    /// Every flag with its name, for scripts (`PlayerFlags.IN_VEHICLE`).
+    pub const NAMED: [(&str, u16); 5] = [
+        ("IN_VEHICLE", IN_VEHICLE),
+        ("AIMING", AIMING),
+        ("SHOOTING", SHOOTING),
+        ("DEAD", DEAD),
+        ("SPRINTING", SPRINTING),
+    ];
 }
 
 /// x y z | heading | vx vy vz | model | flags

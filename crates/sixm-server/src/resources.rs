@@ -787,6 +787,29 @@ fn register_natives(inner: &Rc<Inner>, lua: &Lua) -> mlua::Result<()> {
     native!("GetPlayerHeading", |m, _lua, id, Value| Ok(m
         .player(player_id(&id))
         .map_or(0.0, |p| p.state.heading)));
+    native!("GetPlayerVelocity", |m, lua, id, Value| {
+        match m.player(player_id(&id)) {
+            Some(p) => {
+                let velocity = lua.create_table()?;
+                velocity.set("x", p.state.vx)?;
+                velocity.set("y", p.state.vy)?;
+                velocity.set("z", p.state.vz)?;
+                Ok(Value::Table(velocity))
+            }
+            None => Ok(Value::Nil),
+        }
+    });
+    // Lua integers are signed 64-bit: a key of 2^63 or more reads as negative, bit for bit the same.
+    native!("GetPlayerModel", |m, _lua, id, Value| Ok(m
+        .player(player_id(&id))
+        .map_or(0, |p| p.state.model as i64)));
+    native!("GetPlayerFlags", |m, _lua, id, Value| Ok(m
+        .player(player_id(&id))
+        .map_or(0, |p| p.state.flags)));
+    globals.set(
+        "PlayerFlags",
+        lua.create_table_from(sixm_protocol::flags::NAMED)?,
+    )?;
     native!("DropPlayer", |m, _lua, (id, reason), (Value, Option<String>)| {
         if let Ok(id) = u16::try_from(player_id(&id)) {
             m.server.kick(id, reason.as_deref().unwrap_or("Dropped by the server."));
