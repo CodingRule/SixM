@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::browser::{self, Details, Listing};
-use crate::console::{self, Command, ListEdit};
+use crate::console::{self, Command, ListEdit, RuntimeCommand};
+use crate::runtime::{self, process::Running, GameRuntime, Report};
 use crate::session::{Event, Level, Session, SessionState, Sink, Status};
 use crate::settings::{canonical_address, Settings};
 
@@ -30,6 +31,10 @@ struct Inner {
     sink: Sink,
     /// The session's latest state, for `status` and `players`.
     state: Mutex<SessionState>,
+    /// Where the launcher keeps the logs of runtimes it started.
+    logs: PathBuf,
+    /// The runtime this launcher started, while it runs.
+    runtime: Arc<Mutex<Option<Running>>>,
 }
 
 impl Inner {
@@ -78,9 +83,13 @@ impl Launcher {
     pub fn new(settings_path: PathBuf, sink: Sink) -> Launcher {
         let inner = Arc::new(Inner {
             settings: Mutex::new(Settings::load(&settings_path)),
+            logs: settings_path
+                .parent()
+                .map_or_else(|| PathBuf::from("logs"), |folder| folder.join("logs")),
             settings_path,
             sink,
             state: Mutex::new(SessionState::default()),
+            runtime: Arc::new(Mutex::new(None)),
         });
         // Between the session and the window: note each new state, and add a
         // server to the history the moment it is joined.
@@ -152,6 +161,81 @@ impl Launcher {
         self.session.disconnect();
     }
 
+    /// The runtime the player chose and what looking for it found. `None` when none is chosen.
+    pub fn runtime_report(&self) -> Option<(&'static dyn GameRuntime, Report)> {
+        let settings = self.settings().runtime;
+        let chosen = runtime::find(&settings.kind)?;
+        Some((chosen, chosen.inspect(&settings)))
+    }
+
+    /// Whether a runtime this launcher started is still running.
+    pub fn runtime_running(&self) -> bool {
+        let slot = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        slot.as_ref().is_some_and(Running::is_running)
+    }
+
+    /// Start the chosen runtime. `Ok` says what happened; `Err` says why it was not started.
+    pub fn start_runtime(&self) -> Result<String, String> {
+        let Some((chosen, report)) = self.runtime_report() else {
+            return Err("No runtime is chosen. Choose one with: runtime use larp".to_string());
+        };
+        let mut slot = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(running) = slot.as_ref().filter(|running| running.is_running()) {
+            return Ok(format!("{} is already running.", running.label));
+        }
+        if !report.ready() {
+            return Err(report.describe());
+        }
+        let install = report
+            .install
+            .as_ref()
+            .expect("a ready report has an install");
+        let plan = chosen.plan(install, &self.settings().runtime)?;
+        // When it ends, forget it, so the next start is a fresh one.
+        let holder = Arc::downgrade(&self.inner.runtime);
+        let running = runtime::process::start(
+            &plan,
+            chosen.name(),
+            &self.inner.logs,
+            now(),
+            self.inner.sink.clone(),
+            move |_code| {
+                if let Some(holder) = holder.upgrade() {
+                    let mut slot = holder.lock().unwrap_or_else(|e| e.into_inner());
+                    if slot.as_ref().is_some_and(|running| !running.is_running()) {
+                        *slot = None;
+                    }
+                }
+            },
+        )?;
+        let text = format!(
+            "Started {}: {}\nIts output is kept in {}",
+            chosen.name(),
+            plan.command_line(),
+            running.log.display()
+        );
+        *slot = Some(running);
+        Ok(text)
+    }
+
+    /// Stop the runtime this launcher started. Returns whether one was running.
+    pub fn stop_runtime(&self) -> bool {
+        let running = self
+            .inner
+            .runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        match running {
+            Some(running) => {
+                let was = running.is_running();
+                running.stop();
+                was
+            }
+            None => false,
+        }
+    }
+
     pub async fn refresh(&self) -> Listing {
         browser::refresh(&self.settings()).await
     }
@@ -178,6 +262,7 @@ impl Launcher {
             Command::Clear => return Effect::Clear,
             Command::Quit => {
                 self.session.disconnect();
+                self.stop_runtime();
                 return Effect::Quit;
             }
             Command::Connect { address, secure } => {
@@ -338,6 +423,127 @@ impl Launcher {
                     }
                     Err(e) => inner.log(Level::Warn, e),
                 }
+            }
+            Command::Runtime(RuntimeCommand::Help) => inner.log(Level::Info, console::RUNTIME_HELP),
+            Command::Runtime(RuntimeCommand::Status) => match self.runtime_report() {
+                None => inner.log(
+                    Level::Info,
+                    format!(
+                        "No runtime is chosen; SixM works without one. Known: {}. Choose one with: runtime use <name>",
+                        runtime::known()
+                            .iter()
+                            .map(|r| r.id())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                ),
+                Some((_, report)) => {
+                    let mut text = report.describe();
+                    if self.runtime_running() {
+                        text.push_str("\n  It is running.");
+                    }
+                    inner.log(
+                        if report.ready() {
+                            Level::Info
+                        } else {
+                            Level::Warn
+                        },
+                        text,
+                    );
+                }
+            },
+            Command::Runtime(RuntimeCommand::Start) => match self.start_runtime() {
+                Ok(text) => inner.log(Level::Info, text),
+                Err(why) => inner.log(Level::Warn, why),
+            },
+            Command::Runtime(RuntimeCommand::Stop) => inner.log(
+                Level::Info,
+                if self.stop_runtime() {
+                    "The runtime was stopped."
+                } else {
+                    "No runtime is running."
+                },
+            ),
+            Command::Runtime(change) => {
+                let said = inner.update(|s| {
+                    let r = &mut s.runtime;
+                    match change {
+                        RuntimeCommand::Use(id) if id.is_empty() => {
+                            r.kind.clear();
+                            Ok("No runtime is used now.".to_string())
+                        }
+                        RuntimeCommand::Use(id) => match runtime::find(&id) {
+                            Some(chosen) => {
+                                r.kind = id;
+                                Ok(format!(
+                                    "{} is chosen. It is a separate program that SixM does not contain. See: runtime",
+                                    chosen.name()
+                                ))
+                            }
+                            None => Err(format!(
+                                "{id} is not a runtime this launcher knows. Known: {}",
+                                runtime::known()
+                                    .iter()
+                                    .map(|r| r.id())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            )),
+                        },
+                        RuntimeCommand::Path(path) => {
+                            r.path = path;
+                            Ok("The runtime's folder is set. See: runtime".to_string())
+                        }
+                        RuntimeCommand::Game(path) => {
+                            r.game_dir = path;
+                            Ok("The game folder is set. SixM only passes it to the runtime. See: runtime".to_string())
+                        }
+                        RuntimeCommand::Profile(profile) => {
+                            let allowed = runtime::find(&r.kind).map_or(&[][..], |c| c.profiles());
+                            if profile.is_empty() || allowed.contains(&profile.as_str()) {
+                                r.profile = profile;
+                                Ok("The profile is set.".to_string())
+                            } else if allowed.is_empty() {
+                                Err("Choose a runtime first: runtime use <name>".to_string())
+                            } else {
+                                Err(format!("The profiles are: {}", allowed.join(", ")))
+                            }
+                        }
+                        RuntimeCommand::Mods(allowed) => {
+                            r.no_mods = !allowed;
+                            Ok(if allowed {
+                                "The runtime may load the mods in its own folders.".to_string()
+                            } else {
+                                "The runtime is asked not to load mods.".to_string()
+                            })
+                        }
+                        RuntimeCommand::Status
+                        | RuntimeCommand::Help
+                        | RuntimeCommand::Start
+                        | RuntimeCommand::Stop => unreachable!("handled above"),
+                    }
+                });
+                match said {
+                    Ok(text) => inner.log(Level::Info, text),
+                    Err(why) => inner.log(Level::Warn, why),
+                }
+                return Effect::Settings;
+            }
+            Command::Dev(address) => {
+                match self.start_runtime() {
+                    Ok(text) => inner.log(Level::Info, text),
+                    Err(why) => inner.log(
+                        Level::Warn,
+                        format!("{why}\nJoining {address} without a runtime."),
+                    ),
+                }
+                inner.log(
+                    Level::Info,
+                    format!(
+                        "Development mode: the launcher's own client joins {address}. It runs beside the game, not inside it: the server's client scripts run here and cannot call natives."
+                    ),
+                );
+                self.session
+                    .connect(&address, false, &self.settings().player_name);
             }
             Command::Forward(raw) => self.session.line(&raw),
         }

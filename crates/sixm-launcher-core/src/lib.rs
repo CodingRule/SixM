@@ -7,7 +7,8 @@
 //!   - [`browser`]: reading master lists and looking at single servers;
 //!   - [`console`]: the command line (`connect`, `disconnect`, `native`, ...);
 //!   - [`session`]: one connection to a game server, on its own thread;
-//!   - [`Launcher`]: the four of them behind one handle.
+//!   - [`runtime`]: optional, separate programs that run the game, for development;
+//!   - [`Launcher`]: all of them behind one handle.
 //!
 //! It is built on SixM's own crates only: `sixm-client` for the connection
 //! and client-side Lua, `sixm-master` for the list protocol.
@@ -15,6 +16,7 @@
 pub mod browser;
 pub mod console;
 pub mod launcher;
+pub mod runtime;
 pub mod session;
 pub mod settings;
 

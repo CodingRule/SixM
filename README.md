@@ -67,6 +67,7 @@ list are at <https://codingrule.github.io/SixM/>.
 | ✅ | Headless client | Connects, runs client Lua, can simulate movement. For tests and bots |
 | ✅ | Load testing | `sixm-client --bots 500` joins as many wandering players and prints ping and streaming figures |
 | ✅ | Launcher | A desktop app: server list with search and filters, favourites, history, direct connect, and a console (`F8`) where `connect host:port` works. Joins with SixM's own client. See [docs/launcher.md](docs/launcher.md) |
+| 🧪 | Game runtimes for development | The launcher can find, check and start LARP or the GIMZZY build of it as a **separate program** (`runtime`, `dev` in the console). Nothing of SixM runs inside them and they attach no game to SixM. Tested against a stand-in, **never against a real runtime**. See [docs/runtimes.md](docs/runtimes.md) |
 | ✅ | Server lists | A community list published from this repository (add a file with your address), and `sixm-master`, a live list servers announce themselves to. See [docs/server-list.md](docs/server-list.md) |
 | 🧪 | Natives from client Lua | `InvokeNative(id, signature, ...)`, with every argument checked against the signature the script wrote. SixM ships no table of natives. Tested against a stand-in for the game, **not in the game**. See [docs/natives.md](docs/natives.md) |
 | 🧪 | Embeddable client | `sixm.dll` / `libsixm.so` with a C header, for a program hooked into the game. Tested from Rust and C, **not in the game**. See [docs/embedding.md](docs/embedding.md) |
@@ -487,6 +488,7 @@ Tests sit next to the code (`crates/*/src` and `crates/*/tests`) and run with `c
 - [Hosting a server](docs/hosting.md)
 - [GTA VI integration: status and how to help](docs/game-integration.md)
 - [The launcher](docs/launcher.md)
+- [Game runtimes for development](docs/runtimes.md)
 - [Server lists](docs/server-list.md)
 - [Game natives](docs/natives.md)
 - [Embedding the client (C interface)](docs/embedding.md)

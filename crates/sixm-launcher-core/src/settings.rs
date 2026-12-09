@@ -40,6 +40,8 @@ pub struct Settings {
     pub favorites: Vec<String>,
     /// Most recent first.
     pub history: Vec<Recent>,
+    /// The optional game runtime used for development (`docs/runtimes.md`).
+    pub runtime: crate::runtime::RuntimeSettings,
 }
 
 impl Default for Settings {
@@ -49,6 +51,7 @@ impl Default for Settings {
             masters: DEFAULT_MASTERS.iter().map(|m| m.to_string()).collect(),
             favorites: Vec::new(),
             history: Vec::new(),
+            runtime: Default::default(),
         }
     }
 }
@@ -128,6 +131,8 @@ impl Settings {
         }
         history.truncate(MAX_HISTORY);
         self.history = history;
+
+        self.runtime.tidy();
     }
 
     pub fn is_favorite(&self, address: &str) -> bool {
@@ -216,6 +221,7 @@ mod tests {
                     joined_at: n,
                 })
                 .collect(),
+            runtime: Default::default(),
         };
         settings.tidy();
         assert_eq!(settings.player_name, "Player");

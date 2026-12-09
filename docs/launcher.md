@@ -42,6 +42,8 @@ way a player gets onto a SixM server.
 | `servers` | Refresh the list and print it |
 | `favourite add\|remove\|list <address>` | Manage favourites (`favorite` and `fav` work too) |
 | `master add\|remove\|list <address>` | Manage master lists |
+| `runtime ...` | Find, check and start an optional, separate program that runs the game, for development. Experimental. See [runtimes.md](runtimes.md) |
+| `dev [address]` | Start that runtime and join a development server (default `127.0.0.1:30120`) |
 | `clear` | Empty the console |
 | `quit` | Close the launcher |
 | anything else | Sent to the server's resources |
