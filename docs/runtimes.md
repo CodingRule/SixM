@@ -29,6 +29,9 @@ Both are forks in one family, so one module covers them
 ## Setup
 
 1. Get the runtime from its own project and set it up as its own instructions say. SixM does not download it.
+The launcher's **Runtime** page does all of the following with fields and a Start button. The console
+commands below do the same.
+
 2. In the launcher, press `F8` and choose it:
 
    ```
@@ -166,7 +169,7 @@ treats it as the less certain choice and says when a folder does not look like w
 | Development mode | ✅ Tested for what the launcher does. 🧪 Not tried next to a running game |
 | Starting a real LARP or GIMZZY package | ❌ Never done |
 | Any release older or newer than the ones read | ❌ Unknown; the launcher warns |
-| A page for this in the launcher's window | ❌ Not built; the console only |
+| The Runtime page in the launcher's window | ✅ Tried in the real launcher on Windows 11 against the stand-in: choose, save and check, start, and the state returning to ready when it ends |
 | Linux | ❌ The launcher itself is not built for Linux yet |
 
 Checking a package only reads files. The runtime's program is run only by `runtime start` and `dev`.

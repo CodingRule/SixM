@@ -7,7 +7,8 @@
 use std::sync::Arc;
 
 use sixm_launcher_core::browser::{Details, Listing};
-use sixm_launcher_core::{Effect, Event, Launcher, SessionState, Settings};
+use sixm_launcher_core::runtime::RuntimeSettings;
+use sixm_launcher_core::{Effect, Event, Launcher, RuntimeSummary, SessionState, Settings};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 /// The name the page listens on for log lines and connection changes.
@@ -80,6 +81,17 @@ async fn exec(app: State<'_, App>, line: String) -> Result<Effect, String> {
     Ok(app.0.exec(&line).await)
 }
 
+/// What is chosen about the optional game runtime, and what was found on disk.
+#[tauri::command]
+fn get_runtime(app: State<'_, App>) -> RuntimeSummary {
+    app.0.runtime_summary()
+}
+
+#[tauri::command]
+fn save_runtime(app: State<'_, App>, settings: RuntimeSettings) -> RuntimeSummary {
+    app.0.save_runtime(settings)
+}
+
 #[tauri::command]
 fn quit(handle: AppHandle) {
     handle.exit(0);
@@ -117,6 +129,8 @@ fn main() {
             details,
             pings,
             exec,
+            get_runtime,
+            save_runtime,
             quit,
         ])
         .run(tauri::generate_context!())

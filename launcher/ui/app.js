@@ -1,5 +1,5 @@
 // SixM launcher window. All data comes from the Rust side through `api`;
-// outside the app (a browser preview) a stand-in with made-up servers is used.
+// outside the app (a browser preview) a stand-in that answers with nothing is used.
 "use strict";
 
 const $ = (id) => document.getElementById(id);
@@ -52,6 +52,8 @@ function tauriApi(tauri) {
     state: () => call("get_state"),
     version: () => call("version"),
     quit: () => call("quit"),
+    runtime: () => call("get_runtime"),
+    saveRuntime: (settings) => call("save_runtime", { settings }),
     listen: (handler) => tauri.event.listen("sixm-event", (event) => handler(event.payload)),
   };
 }
@@ -64,6 +66,15 @@ function tauriApi(tauri) {
 function previewApi() {
   let settings = { playerName: "Player", masters: [], favorites: [], history: [] };
   let handler = () => {};
+  // The runtimes the launcher knows. Nothing is ever found from a browser.
+  const runtime = {
+    settings: { kind: "", path: "", gameDir: "", profile: "", noMods: false },
+    known: [
+      { id: "larp", name: "LARP", profiles: ["series-x", "series-s"] },
+      { id: "gimzzy", name: "GIMZZY larp", profiles: ["series-x", "series-s"] },
+    ],
+    name: "", found: false, ready: false, running: false, root: "", version: "", gameDir: "", blocks: [], warnings: [], notes: [],
+  };
   const idle = { status: "idle", address: "", secure: false, serverName: "", playerId: 0, playerName: "", ping: -1, players: [], gameAttached: false };
   const log = (level, text) => handler({ type: "log", level, text });
   const noApp = "This is the page opened in a browser, not the SixM launcher, so it cannot reach servers.";
@@ -89,6 +100,14 @@ function previewApi() {
     state: async () => idle,
     version: async () => "",
     quit: async () => {},
+    runtime: async () => runtime,
+    saveRuntime: async (settings) => {
+      runtime.settings = settings;
+      const chosen = runtime.known.find((k) => k.id === settings.kind);
+      runtime.name = chosen ? chosen.name : "";
+      runtime.blocks = chosen ? [noApp] : [];
+      return runtime;
+    },
     listen: async (h) => { handler = h; },
   };
 }
@@ -544,14 +563,94 @@ function addMaster() {
 function showSection(section) {
   view.section = section;
   const settings = section === "settings";
-  $("view-browser").hidden = settings;
-  $("detail").hidden = settings;
+  const runtime = section === "runtime";
+  $("view-browser").hidden = settings || runtime;
+  $("detail").hidden = settings || runtime;
   $("view-settings").hidden = !settings;
+  $("view-runtime").hidden = !runtime;
   for (const button of document.querySelectorAll(".rail-btn[data-view]")) {
     if (button.dataset.view === section) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   }
-  if (settings) renderSettings(); else renderList();
+  clearInterval(view.runtimeTimer);
+  if (runtime) {
+    loadRuntime(true);
+    // A runtime ends on its own; keep what is shown true while the page is open.
+    view.runtimeTimer = setInterval(() => loadRuntime(false), 2000);
+  } else if (settings) renderSettings();
+  else renderList();
+}
+
+// ---------------------------------------------------------------- the runtime
+
+/** Read the runtime's state. `form` also puts the saved choices back into the fields. */
+async function loadRuntime(form) {
+  try { view.runtime = await api.runtime(); } catch (error) { print("error", String(error)); return; }
+  renderRuntime(form);
+}
+
+function option(value, text, selected) {
+  return el("option", { value, text, selected: selected ? true : undefined });
+}
+
+function renderRuntime(form) {
+  const r = view.runtime;
+  if (!r) return;
+  if (form) {
+    const chosen = r.known.find((k) => k.id === r.settings.kind);
+    $("rt-kind").replaceChildren(option("", "None", !chosen), ...r.known.map((k) => option(k.id, k.name, k.id === r.settings.kind)));
+    $("rt-profile").replaceChildren(option("", "The runtime's own choice", !r.settings.profile),
+      ...(chosen ? chosen.profiles : []).map((p) => option(p, p === "series-x" ? "Series X" : p === "series-s" ? "Series S" : p, p === r.settings.profile)));
+    $("rt-path").value = r.settings.path;
+    $("rt-game").value = r.settings.gameDir;
+    $("rt-mods").checked = !r.settings.noMods;
+    for (const id of ["rt-path", "rt-game", "rt-profile", "rt-mods"]) $(id).disabled = !chosen;
+  }
+
+  const line = (term, kind, text) => el("li", {}, el("span", { class: "term", text: term }), el("span", { class: kind, text }));
+  const found = $("rt-found");
+  if (!r.name) {
+    found.className = "found none";
+    found.replaceChildren(el("li", { text: "No runtime is chosen. SixM works without one." }));
+  } else {
+    found.className = "found";
+    found.replaceChildren(...[
+      line(r.name, r.found ? "path" : "fault", r.found ? r.root : "Not found"),
+      r.found && line("Release", r.version ? "path" : "note", r.version || "Not stated by the package"),
+      r.gameDir && line("Game folder", "path", r.gameDir),
+      ...r.blocks.map((text) => line("Cannot start", "fault", text)),
+      ...r.warnings.map((text) => line("Warning", "warn", text)),
+      ...r.notes.map((text) => line("Note", "note", text)),
+      line("State", r.running || r.ready ? "good" : "note", r.running ? "Running" : r.ready ? "Ready to start" : "Not ready"),
+    ].filter(Boolean));
+  }
+
+  const start = $("rt-start");
+  start.textContent = r.running ? "Stop runtime" : "Start runtime";
+  start.className = r.running ? "btn danger big" : "btn primary big";
+  start.disabled = !r.running && !r.ready;
+  $("rt-dev").disabled = r.running || !r.ready;
+}
+
+async function saveRuntime() {
+  const settings = {
+    kind: $("rt-kind").value,
+    path: $("rt-path").value.trim(),
+    gameDir: $("rt-game").value.trim(),
+    profile: $("rt-profile").value,
+    noMods: !$("rt-mods").checked,
+  };
+  try { view.runtime = await api.saveRuntime(settings); } catch (error) { print("error", String(error)); setConsole(true); return; }
+  renderRuntime(true);
+  $("rt-saved").textContent = "Saved and checked.";
+  setTimeout(() => ($("rt-saved").textContent = ""), 2500);
+}
+
+/** Start or stop through the console, so what happens is printed where the runtime's output goes. */
+async function runtimeCommand(line) {
+  setConsole(true);
+  await run(line);
+  await loadRuntime(false);
 }
 
 // ------------------------------------------------------------------- actions
@@ -580,6 +679,11 @@ function wire() {
     button.addEventListener("click", () => showSection(button.dataset.view));
   }
   $("console-toggle").addEventListener("click", () => setConsole($("console").hidden));
+  $("runtime-form").addEventListener("submit", (event) => { event.preventDefault(); saveRuntime(); });
+  // Choosing another runtime changes what the other fields mean: save at once.
+  $("rt-kind").addEventListener("change", saveRuntime);
+  $("rt-start").addEventListener("click", () => runtimeCommand(view.runtime && view.runtime.running ? "runtime stop" : "runtime start"));
+  $("rt-dev").addEventListener("click", () => runtimeCommand("dev 127.0.0.1:30120"));
   $("console-close").addEventListener("click", () => setConsole(false));
   $("refresh").addEventListener("click", refresh);
   $("search").addEventListener("input", (e) => { view.query = e.target.value; renderList(); });
@@ -731,6 +835,11 @@ function onEvent(event) {
     print(event.level, event.text);
     // A failed join is worth seeing even with the console shut.
     if (event.level === "error" && event.text.startsWith("Could not join")) setConsole(true);
+    // A runtime prints when it starts and when it ends: bring its page up to date soon after.
+    if (view.section === "runtime") {
+      clearTimeout(view.runtimeSoon);
+      view.runtimeSoon = setTimeout(() => loadRuntime(false), 400);
+    }
   } else if (event.type === "state") {
     const before = view.session.status;
     const count = view.session.players.length;
@@ -762,7 +871,9 @@ async function start() {
   clearConsole();
   $("preview-notice").hidden = !api.preview;
   await api.listen(onEvent);
-  $("version").textContent = await api.version();
+  const version = await api.version();
+  $("version").textContent = version;
+  $("rail-version").textContent = version ? `v${version}` : "";
   view.session = await api.state();
   renderStatus();
   renderDetail();

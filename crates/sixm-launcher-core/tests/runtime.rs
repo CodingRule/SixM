@@ -202,6 +202,31 @@ fn a_runtime_is_found_checked_started_and_logged() {
             })
             .await;
 
+        // The window is given the same facts.
+        let summary = world.launcher.runtime_summary();
+        assert_eq!(
+            (
+                summary.name.as_str(),
+                summary.found,
+                summary.ready,
+                summary.running
+            ),
+            ("LARP", true, true, false)
+        );
+        assert_eq!(summary.version, "v1.3.0");
+        assert_eq!(
+            summary.known.iter().map(|k| k.id).collect::<Vec<_>>(),
+            ["larp", "gimzzy"]
+        );
+        let mut changed = summary.settings.clone();
+        changed.game_dir = world.dir.join("nowhere").display().to_string();
+        let summary = world.launcher.save_runtime(changed);
+        assert!(!summary.ready && summary.blocks.len() == 1, "{summary:?}");
+        assert_eq!(
+            world.launcher.settings().runtime.game_dir,
+            summary.settings.game_dir
+        );
+
         // Everything it printed is in a log file of the launcher's own, with how it was started.
         let logs = world.logs();
         assert_eq!(logs.len(), 1, "{logs:?}");

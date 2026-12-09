@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::browser::{self, Details, Listing};
 use crate::console::{self, Command, ListEdit, RuntimeCommand};
-use crate::runtime::{self, process::Running, GameRuntime, Report};
+use crate::runtime::{self, process::Running, GameRuntime, Report, RuntimeSettings, Severity};
 use crate::session::{Event, Level, Session, SessionState, Sink, Status};
 use crate::settings::{canonical_address, Settings};
 
@@ -23,6 +23,35 @@ pub enum Effect {
     Settings,
     /// Refresh the server list.
     Refresh,
+}
+
+/// A runtime the player can choose.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeChoice {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub profiles: &'static [&'static str],
+}
+
+/// Everything the window shows about the runtime: what is chosen, what was found, what is wrong.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeSummary {
+    pub settings: RuntimeSettings,
+    pub known: Vec<RuntimeChoice>,
+    /// The chosen runtime's name; empty when none is chosen.
+    pub name: String,
+    pub found: bool,
+    pub ready: bool,
+    pub running: bool,
+    pub root: String,
+    pub version: String,
+    pub game_dir: String,
+    /// What stops it from starting.
+    pub blocks: Vec<String>,
+    pub warnings: Vec<String>,
+    pub notes: Vec<String>,
 }
 
 struct Inner {
@@ -166,6 +195,59 @@ impl Launcher {
         let settings = self.settings().runtime;
         let chosen = runtime::find(&settings.kind)?;
         Some((chosen, chosen.inspect(&settings)))
+    }
+
+    /// The runtime as the window shows it.
+    pub fn runtime_summary(&self) -> RuntimeSummary {
+        let mut summary = RuntimeSummary {
+            settings: self.settings().runtime,
+            known: runtime::known()
+                .iter()
+                .map(|r| RuntimeChoice {
+                    id: r.id(),
+                    name: r.name(),
+                    profiles: r.profiles(),
+                })
+                .collect(),
+            name: String::new(),
+            found: false,
+            ready: false,
+            running: self.runtime_running(),
+            root: String::new(),
+            version: String::new(),
+            game_dir: String::new(),
+            blocks: Vec::new(),
+            warnings: Vec::new(),
+            notes: Vec::new(),
+        };
+        if let Some((chosen, report)) = self.runtime_report() {
+            summary.name = chosen.name().to_string();
+            summary.ready = report.ready();
+            if let Some(install) = &report.install {
+                summary.found = true;
+                summary.root = install.root.display().to_string();
+                summary.version = install.version.clone().unwrap_or_default();
+                summary.game_dir = install
+                    .game_dir
+                    .as_ref()
+                    .map(|dir| dir.display().to_string())
+                    .unwrap_or_default();
+            }
+            for problem in report.problems {
+                match problem.severity {
+                    Severity::Blocks => summary.blocks.push(problem.text),
+                    Severity::Warns => summary.warnings.push(problem.text),
+                }
+            }
+            summary.notes = report.notes;
+        }
+        summary
+    }
+
+    /// Replace what the player chose about the runtime (the Runtime page).
+    pub fn save_runtime(&self, settings: RuntimeSettings) -> RuntimeSummary {
+        self.inner.update(|s| s.runtime = settings);
+        self.runtime_summary()
     }
 
     /// Whether a runtime this launcher started is still running.

@@ -27,19 +27,22 @@
       <symbol id="i-refresh" viewBox="0 0 20 20"><path d="M16 10a6 6 0 1 1-1.8-4.3"/><path d="M16.4 3.2v3.4H13"/></symbol>
       <symbol id="i-search" viewBox="0 0 20 20"><circle cx="9" cy="9" r="5.2"/><path d="m13 13 4 4"/></symbol>
       <symbol id="i-lock" viewBox="0 0 20 20"><rect x="4.5" y="9" width="11" height="7.5" rx="1"/><path d="M7 9V6.8a3 3 0 0 1 6 0V9"/></symbol>
+      <symbol id="i-runtime" viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="15" height="13" rx="1"/><path d="m8.3 7.2 4.5 2.8-4.5 2.8z"/></symbol>
       <symbol id="i-close" viewBox="0 0 20 20"><path d="m5 5 10 10M15 5 5 15"/></symbol>
     </defs>
   </svg>
 
   <div class="app" id="app">
     <nav class="rail" aria-label="Sections">
-      <div class="rail-mark" title="SixM"><svg aria-hidden="true"><use href="#i-logo"/></svg></div>
+      <div class="rail-mark"><svg aria-hidden="true"><use href="#i-logo"/></svg><span class="rail-word">SixM</span></div>
       <button class="rail-btn" data-view="servers" aria-current="page" title="Servers"><svg aria-hidden="true"><use href="#i-servers"/></svg><span>Servers</span></button>
       <button class="rail-btn" data-view="favorites" title="Favourites"><svg aria-hidden="true"><use href="#i-star"/></svg><span>Favourites</span></button>
       <button class="rail-btn" data-view="recent" title="Recent"><svg aria-hidden="true"><use href="#i-clock"/></svg><span>Recent</span></button>
+      <button class="rail-btn" data-view="runtime" title="Runtime"><svg aria-hidden="true"><use href="#i-runtime"/></svg><span>Runtime</span></button>
       <div class="rail-gap"></div>
       <button class="rail-btn" id="console-toggle" aria-pressed="false" title="Console (F8)"><svg aria-hidden="true"><use href="#i-console"/></svg><span>Console</span></button>
       <button class="rail-btn" data-view="settings" title="Settings"><svg aria-hidden="true"><use href="#i-gear"/></svg><span>Settings</span></button>
+      <p class="rail-foot"><span id="rail-version"></span><span>pre-alpha</span></p>
     </nav>
 
     <main class="stage">
@@ -88,27 +91,44 @@
       <section class="settings" id="view-settings" hidden aria-labelledby="settings-title">
         <header class="toolbar"><h1 id="settings-title">Settings</h1></header>
         <form class="settings-body" id="settings-form" autocomplete="off">
-          <div class="field">
-            <label for="player-name">Player name</label>
-            <input id="player-name" type="text" maxlength="32" spellcheck="false">
-            <p class="hint">Other players see this. It is used the next time you join a server.</p>
-          </div>
-
-          <div class="field">
-            <label for="master-new">Master lists</label>
-            <p class="hint">A master list is an address the launcher reads server addresses from. Each server on it is then asked directly for its name, players and ping.</p>
-            <ul class="masters" id="masters"></ul>
-            <div class="row">
-              <input id="master-new" type="text" placeholder="https://example.com/servers.json or host:30110" spellcheck="false">
-              <button type="button" class="btn" id="master-add">Add</button>
+          <div class="group">
+            <h2>You</h2>
+            <div class="panel">
+              <div class="field">
+                <div class="field-text">
+                  <label for="player-name">Player name</label>
+                  <p class="hint">Other players see this. It is used the next time you join a server.</p>
+                </div>
+                <div class="field-control"><input id="player-name" type="text" maxlength="32" spellcheck="false"></div>
+              </div>
             </div>
-            <p class="field-error" id="master-error" role="alert" hidden></p>
           </div>
 
-          <div class="field">
-            <span class="label">History</span>
-            <p class="hint" id="history-hint"></p>
-            <div><button type="button" class="btn" id="clear-history">Clear history</button></div>
+          <div class="group">
+            <h2>Server lists</h2>
+            <div class="panel">
+              <div class="field">
+                <div class="field-text">
+                  <label for="master-new">Master lists</label>
+                  <p class="hint">A master list is an address the launcher reads server addresses from. Each server on it is then asked directly for its name, players and ping.</p>
+                </div>
+                <div class="field-control">
+                  <ul class="masters" id="masters"></ul>
+                  <div class="row">
+                    <input id="master-new" type="text" placeholder="https://example.com/servers.json or host:30110" spellcheck="false">
+                    <button type="button" class="btn" id="master-add">Add</button>
+                  </div>
+                  <p class="field-error" id="master-error" role="alert" hidden></p>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <span class="label">History</span>
+                  <p class="hint" id="history-hint"></p>
+                </div>
+                <div class="field-control"><div><button type="button" class="btn" id="clear-history">Clear history</button></div></div>
+              </div>
+            </div>
           </div>
 
           <div class="actions">
@@ -121,6 +141,67 @@
             <p>SixM <span id="version"></span>. The launcher joins servers with SixM's own client and runs the scripts a server sends. <strong>No game is attached to it yet</strong>, so a connection shows you the server's players and script output, not a game window.</p>
           </div>
         </form>
+      </section>
+
+      <section class="settings with-launch" id="view-runtime" hidden aria-labelledby="runtime-title">
+        <header class="toolbar"><h1 id="runtime-title">Runtime</h1><span class="toolbar-note">Optional, for development. Experimental.</span></header>
+        <form class="settings-body" id="runtime-form" autocomplete="off">
+          <div class="group">
+            <h2>Game runtime</h2>
+            <p class="hint">A runtime is somebody else's program that runs the game. The launcher starts it as a separate program and shows what it prints in the console. SixM works the same without one.</p>
+            <div class="panel">
+              <div class="field">
+                <div class="field-text">
+                  <label for="rt-kind">Runtime</label>
+                  <p class="hint">SixM does not contain or download it. Get it from its own project.</p>
+                </div>
+                <div class="field-control"><select id="rt-kind"></select></div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label for="rt-path">Its folder</label>
+                  <p class="hint">The folder that holds <code>bin\larp.exe</code>. Leave empty to look in Downloads, Desktop, Games and your home folder.</p>
+                </div>
+                <div class="field-control"><input id="rt-path" type="text" placeholder="Looked for in the usual places" spellcheck="false"></div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label for="rt-game">Game folder</label>
+                  <p class="hint">Your own copy of the game. SixM only passes this folder to the runtime; it does not check, copy or change what is in it.</p>
+                </div>
+                <div class="field-control"><input id="rt-game" type="text" placeholder="What the runtime's own setup saved" spellcheck="false"></div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label for="rt-profile">Console model</label>
+                  <p class="hint">The console the runtime shows the game.</p>
+                </div>
+                <div class="field-control"><select id="rt-profile"></select></div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <span class="label">Mods</span>
+                  <p class="hint">Mods in the runtime's folders are not SixM's, and SixM does not check them.</p>
+                </div>
+                <div class="field-control"><label class="check"><input type="checkbox" id="rt-mods"><span>Let the runtime load the mods in its own folders</span></label></div>
+              </div>
+            </div>
+            <div class="actions">
+              <button type="submit" class="btn" id="rt-save">Save and check</button>
+              <span class="saved" id="rt-saved" role="status"></span>
+            </div>
+          </div>
+
+          <div class="group">
+            <h2>What was found</h2>
+            <ul class="found" id="rt-found" aria-live="polite"></ul>
+          </div>
+        </form>
+        <div class="launch">
+          <p class="launch-note"><strong>A runtime attaches no game to SixM.</strong> It runs beside the launcher, so scripts still cannot call natives.</p>
+          <button type="button" class="btn" id="rt-dev" title="Start the runtime and join a server on this PC">Start and join 127.0.0.1:30120</button>
+          <button type="button" class="btn primary big" id="rt-start">Start runtime</button>
+        </div>
       </section>
 
       <section class="console" id="console" hidden aria-label="Console">

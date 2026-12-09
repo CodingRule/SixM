@@ -11,26 +11,29 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/CodingRule/SixM/actions/workflows/ci.yml"><img src="https://github.com/CodingRule/SixM/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <img src="https://img.shields.io/badge/status-pre--alpha-orange" alt="Status: pre-alpha">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/rust-1.80%2B-DEA584?logo=rust&logoColor=white" alt="Rust 1.80 or newer">
-  <img src="https://img.shields.io/badge/Lua-5.4-2C2D72?logo=lua&logoColor=white" alt="Lua 5.4">
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey" alt="Platform: Windows and Linux">
-  <a href="https://discord.gg/PnhYQFfXGn"><img src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white" alt="Join the SixM Discord"></a>
+  <a href="https://github.com/CodingRule/SixM/releases/latest"><img alt="Latest version" src="https://img.shields.io/github/v/release/CodingRule/SixM?include_prereleases&label=version&color=e0218a&style=for-the-badge&labelColor=070b10"></a>
+  <img alt="Status: pre-alpha" src="https://img.shields.io/badge/status-pre--alpha-e0218a?style=for-the-badge&labelColor=070b10">
+  <img alt="Windows and Linux" src="https://img.shields.io/badge/runs%20on-Windows%20%7C%20Linux-ff5a4d?style=for-the-badge&labelColor=070b10">
+  <img alt="Written in Rust" src="https://img.shields.io/badge/written%20in-Rust-ff5a4d?style=for-the-badge&labelColor=070b10&logo=rust&logoColor=white">
+  <img alt="Scripted in Lua 5.4" src="https://img.shields.io/badge/scripted%20in-Lua%205.4-ff5a4d?style=for-the-badge&labelColor=070b10&logo=lua&logoColor=white">
+  <br>
+  <a href="LICENSE"><img alt="Licence: MIT" src="https://img.shields.io/badge/licence-MIT-ff9a1f?style=for-the-badge&labelColor=070b10"></a>
+  <img alt="Independent project" src="https://img.shields.io/badge/independent-own%20code-ff9a1f?style=for-the-badge&labelColor=070b10">
+  <a href="https://github.com/CodingRule/SixM/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/CodingRule/SixM/ci.yml?branch=main&label=CI&style=for-the-badge&labelColor=070b10"></a>
+  <a href="https://discord.gg/PnhYQFfXGn"><img alt="Join the SixM Discord" src="https://img.shields.io/badge/Discord-join-5865F2?style=for-the-badge&labelColor=070b10&logo=discord&logoColor=white"></a>
 </p>
 
 <p align="center">
-  <a href="https://codingrule.github.io/SixM/">Website</a> ·
-  <a href="https://discord.gg/PnhYQFfXGn">Discord</a> ·
-  <a href="#quick-start">Quick start</a> ·
-  <a href="#your-first-resource">First resource</a> ·
-  <a href="docs/scripting.md">Lua API</a> ·
-  <a href="#architecture">Architecture</a> ·
-  <a href="#roadmap">Roadmap</a> ·
-  <a href="#help-wanted">Help wanted</a> ·
-  <a href="#faq">FAQ</a> ·
-  <a href="#legal">Legal</a>
+  <b><a href="https://codingrule.github.io/SixM/">Website</a></b> &nbsp;·&nbsp;
+  <b><a href="https://discord.gg/PnhYQFfXGn">Discord</a></b> &nbsp;·&nbsp;
+  <b><a href="#quick-start">Quick start</a></b> &nbsp;·&nbsp;
+  <b><a href="#your-first-resource">First resource</a></b> &nbsp;·&nbsp;
+  <b><a href="docs/scripting.md">Lua API</a></b> &nbsp;·&nbsp;
+  <b><a href="#architecture">Architecture</a></b> &nbsp;·&nbsp;
+  <b><a href="#roadmap">Roadmap</a></b> &nbsp;·&nbsp;
+  <b><a href="#help-wanted">Help wanted</a></b> &nbsp;·&nbsp;
+  <b><a href="#faq">FAQ</a></b> &nbsp;·&nbsp;
+  <b><a href="#legal">Legal</a></b>
 </p>
 
 > [!IMPORTANT]

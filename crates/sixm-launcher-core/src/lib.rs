@@ -20,7 +20,7 @@ pub mod runtime;
 pub mod session;
 pub mod settings;
 
-pub use launcher::{Effect, Launcher};
+pub use launcher::{Effect, Launcher, RuntimeSummary};
 pub use session::{Event, Level, SessionState, Status};
 pub use settings::Settings;
 
