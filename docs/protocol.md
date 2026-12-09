@@ -162,7 +162,8 @@ Both frame types embed this structure. Offsets are relative to the start of the 
 
 Bits 5–15 are unused.
 
-These flags are fields in the wire format. Nothing in SixM drives a game from them yet.
+These flags are fields in the wire format. Nothing in SixM drives a game from them yet. Scripts read them with `GetPlayerFlags`
+and name them with `PlayerFlags` ([scripting.md](scripting.md)).
 
 ### STATE frame (client → server), 43 bytes
 

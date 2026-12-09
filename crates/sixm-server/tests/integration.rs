@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use sixm_client::{Client, ClientListener, ClientOptions, GameBridge};
+use sixm_client::{flags, Client, ClientListener, ClientOptions, EntityState, GameBridge};
 use sixm_server::app::{App, AppOptions};
 use sixm_server::logger::Logger;
 
@@ -93,12 +93,35 @@ impl Harness {
         std::fs::create_dir_all(&probe).unwrap();
         std::fs::write(
             probe.join("manifest.lua"),
-            "name 'probe'\nserver_script 'server.lua'\n",
+            "name 'probe'\nserver_script 'server.lua'\nclient_script 'client.lua'\n",
+        )
+        .unwrap();
+        // `serverstate <id>` and `clientstate <id>` print what each side's scripts read of a player's state.
+        let describe = r#"
+local function describe(id)
+  local v = GetPlayerVelocity(id)
+  local f = GetPlayerFlags(id)
+  return ('model=%x v=%.2f,%.2f,%.2f flags=%d vehicle=%s aiming=%s'):format(
+    GetPlayerModel(id), v.x, v.y, v.z, f, f & PlayerFlags.IN_VEHICLE ~= 0, f & PlayerFlags.AIMING ~= 0)
+end
+"#;
+        std::fs::write(
+            probe.join("server.lua"),
+            format!(
+                "AddEventHandler('secret:local', function() TriggerClientEvent('chat:message', -1, 'x', 'leaked') end)\n\
+                 {describe}\n\
+                 RegisterCommand('serverstate', function(source, args)\n\
+                 TriggerClientEvent('chat:message', source, 'server', describe(args[1]))\n\
+                 end, false)\n"
+            ),
         )
         .unwrap();
         std::fs::write(
-            probe.join("server.lua"),
-            "AddEventHandler('secret:local', function() TriggerClientEvent('chat:message', -1, 'x', 'leaked') end)\n",
+            probe.join("client.lua"),
+            format!(
+                "{describe}\n\
+                 RegisterCommand('clientstate', function(_, args) print(describe(args[1])) end, false)\n"
+            ),
         )
         .unwrap();
 
@@ -425,6 +448,61 @@ fn positions_sync_and_respect_the_stream_distance() {
                 .player(bob.id())
                 .and_then(|p| p.state)
                 .filter(|s| s.x == 11.0)
+        })
+        .await;
+        h.shutdown().await;
+    });
+}
+
+#[test]
+fn scripts_read_model_velocity_and_flags_on_both_sides() {
+    run(async {
+        let h = Harness::boot().await;
+        let (alice, alice_lines) = h.join("Alice").await;
+        let (bob, bob_lines) = h.join("Bob").await;
+        bob.set_coords(12.0, 20.0, 30.0);
+        alice.set_state(EntityState {
+            x: 10.0,
+            y: 20.0,
+            z: 30.0,
+            vx: 1.5,
+            vy: -2.0,
+            vz: 0.25,
+            // Above 2^63: scripts get a negative integer with the same bits, which `%x` prints back.
+            model: 0xDEAD_BEEF_CAFE_F00D,
+            flags: flags::IN_VEHICLE | flags::DEAD,
+            ..EntityState::default()
+        });
+        let expected = "model=deadbeefcafef00d v=1.50,-2.00,0.25 flags=9 vehicle=true aiming=false";
+
+        until("the server to know Alice's state", || {
+            h.app
+                .server
+                .player(alice.id())
+                .filter(|p| p.state.flags != 0)
+        })
+        .await;
+        bob.execute_command(&format!("serverstate {}", alice.id()));
+        until("the server's reading", || {
+            bob_lines.contains(&format!("<server> {expected}"))
+        })
+        .await;
+
+        until("Alice streamed to Bob", || {
+            bob.player(alice.id())
+                .and_then(|p| p.state)
+                .filter(|s| s.flags != 0)
+        })
+        .await;
+        bob.execute_command(&format!("clientstate {}", alice.id()));
+        until("Bob's client reading", || {
+            bob_lines.contains(&format!("[probe] {expected}"))
+        })
+        .await;
+        // A client reads its own player the same way.
+        alice.execute_command(&format!("clientstate {}", alice.id()));
+        until("Alice's own reading", || {
+            alice_lines.contains(&format!("[probe] {expected}"))
         })
         .await;
         h.shutdown().await;
