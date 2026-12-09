@@ -20,6 +20,7 @@ have.
 Standard library only.
 """
 import argparse
+import hashlib
 import ipaddress
 import json
 import re
@@ -133,6 +134,7 @@ def write_site(out):
     """
     parts = {name: (SITE / f"_{name}.html").read_text(encoding="utf-8").rstrip("\n") for name in ("header", "footer")}
     release = version()
+    stamps = {kind: hashlib.sha256((SITE / f"site.{kind}").read_bytes()).hexdigest()[:10] for kind in ("css", "js")}
     pages = []
     for item in sorted(SITE.rglob("*")):
         relative = item.relative_to(SITE)
@@ -149,6 +151,9 @@ def write_site(out):
                 text = text.replace(f"<!--#{part}-->", body)
             text = re.sub(r"\{\{cur:([a-z0-9-]+)\}\}", lambda m: ' aria-current="page"' if m.group(1) == name else "", text)
             text = text.replace("{{root}}", root or "./").replace("{{site}}", SITE_URL).replace("{{version}}", release)
+            # A browser keeps site.css and site.js for a while. Their address carries a mark of
+            # their content, so a page never gets an older copy than the one it was written for.
+            text = re.sub(r'((?:href|src)="[^"/]*(?:\.\./|/SixM/)?site\.(css|js))"', lambda m: f'{m.group(1)}?v={stamps[m.group(2)]}"', text)
             left = re.search(r"\{\{[^}]*\}\}|<!--#", text)
             if left:
                 raise SystemExit(f"error: site/{relative.as_posix()}: unknown placeholder {left.group(0)}")
