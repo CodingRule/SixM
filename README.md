@@ -17,9 +17,12 @@
   <img src="https://img.shields.io/badge/rust-1.80%2B-DEA584?logo=rust&logoColor=white" alt="Rust 1.80 or newer">
   <img src="https://img.shields.io/badge/Lua-5.4-2C2D72?logo=lua&logoColor=white" alt="Lua 5.4">
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey" alt="Platform: Windows and Linux">
+  <a href="https://discord.gg/PnhYQFfXGn"><img src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white" alt="Join the SixM Discord"></a>
 </p>
 
 <p align="center">
+  <a href="https://codingrule.github.io/SixM/">Website</a> ·
+  <a href="https://discord.gg/PnhYQFfXGn">Discord</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#your-first-resource">First resource</a> ·
   <a href="docs/scripting.md">Lua API</a> ·
@@ -45,6 +48,9 @@
 
 If anyone from [gtagta.com](https://gtagta.com/) or [portwatch-sixm.xyz](https://portwatch-sixm.xyz) wants the
 collab, I'm down for it.
+
+**Come and talk:** the SixM Discord is at <https://discord.gg/PnhYQFfXGn>. The website and the community server
+list are at <https://codingrule.github.io/SixM/>.
 
 ## What works today
 

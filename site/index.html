@@ -3,70 +3,295 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SixM community server list</title>
-  <meta name="description" content="Addresses of SixM servers, added by the people who run them. The SixM launcher reads this list.">
+  <title>SixM: open-source multiplayer framework for GTA VI</title>
+  <meta name="description" content="SixM is an open-source multiplayer framework for GTA VI (GTA 6): a dedicated server, Lua scripting, a launcher and a server list. Pre-alpha, MIT licensed.">
+  <link rel="canonical" href="{{site}}">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:">
+  <meta name="theme-color" content="#070b10">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="SixM">
+  <meta property="og:title" content="SixM: open-source multiplayer framework for GTA VI">
+  <meta property="og:description" content="A dedicated server, Lua scripting, a launcher and a server list, all SixM's own code. Pre-alpha: nothing runs inside the game yet.">
+  <meta property="og:url" content="{{site}}">
+  <meta property="og:image" content="{{site}}og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="SixM: an open-source multiplayer framework for GTA VI. Pre-alpha.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="site.css">
+  <script type="application/ld+json">
+{"@context":"https://schema.org","@graph":[
+{"@type":"WebSite","@id":"{{site}}#site","url":"{{site}}","name":"SixM","description":"An open-source multiplayer framework for GTA VI.","inLanguage":"en"},
+{"@type":"SoftwareApplication","@id":"{{site}}#software","name":"SixM","url":"{{site}}","description":"An open-source multiplayer framework for GTA VI: a dedicated server, a Lua resource system, a launcher and a client. Pre-alpha; nothing runs inside the game yet.","applicationCategory":"GameApplication","applicationSubCategory":"Multiplayer framework","operatingSystem":"Windows, Linux","softwareVersion":"{{version}}","releaseNotes":"https://github.com/CodingRule/SixM/releases/tag/v{{version}}","downloadUrl":"https://github.com/CodingRule/SixM/releases/latest","license":"https://github.com/CodingRule/SixM/blob/main/LICENSE","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"sameAs":["https://github.com/CodingRule/SixM","https://discord.gg/PnhYQFfXGn"]},
+{"@type":"SoftwareSourceCode","name":"SixM","codeRepository":"https://github.com/CodingRule/SixM","programmingLanguage":["Rust","Lua"],"license":"https://opensource.org/licenses/MIT"},
+{"@type":"FAQPage","mainEntity":[
+{"@type":"Question","name":"Can I play GTA VI multiplayer with SixM today?","acceptedAnswer":{"@type":"Answer","text":"No. The server, the scripting and the launcher work and are tested, but nothing runs inside the game yet. A connection shows the server's players and script output, not a game window."}},
+{"@type":"Question","name":"Does SixM contain or change GTA VI?","acceptedAnswer":{"@type":"Answer","text":"No. It does not launch, modify or contain the game. There are no game files, keys or assets in the repository."}},
+{"@type":"Question","name":"Is SixM related to FiveM or Rockstar Games?","acceptedAnswer":{"@type":"Answer","text":"No. It is an independent project, not affiliated with Rockstar Games, Take-Two Interactive or Cfx.re. It borrows FiveM's developer experience, not its code."}},
+{"@type":"Question","name":"Is it built on another GTA VI project?","acceptedAnswer":{"@type":"Answer","text":"No. Everything in SixM is its own: its client, its list protocol and its way of calling natives. It does not run as a plugin of anything."}},
+{"@type":"Question","name":"Will my FiveM resources run on SixM?","acceptedAnswer":{"@type":"Answer","text":"Not unmodified. Events, threads, commands and exports keep the same names, but SixM has no table of native names, no NUI and no framework layer to call into."}},
+{"@type":"Question","name":"How do I get my server on the SixM server list?","acceptedAnswer":{"@type":"Answer","text":"Add one small file with your server's address to the servers folder of the SixM repository and open a pull request. Once it is merged, your server is listed within a few minutes."}},
+{"@type":"Question","name":"What does it cost?","acceptedAnswer":{"@type":"Answer","text":"Nothing. SixM is open source under the MIT licence."}},
+{"@type":"Question","name":"When will the in-game part exist?","acceptedAnswer":{"@type":"Answer","text":"There is no date. It depends on GTA VI running on a PC, which is not SixM's work, and there is no PC release. The roadmap says what is next."}}
+]}
+]}
+  </script>
 </head>
 <body>
-  <header class="top">
-    <svg class="mark" viewBox="0 0 128 128" role="img" aria-label="SixM">
-      <defs>
-        <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="16" y1="8" x2="112" y2="120">
-          <stop offset="0" stop-color="#e0218a"/><stop offset=".55" stop-color="#ff5a4d"/><stop offset="1" stop-color="#ff9a1f"/>
-        </linearGradient>
-      </defs>
-      <path d="M64 10 111 37v54L64 118 17 91V37z" fill="none" stroke="url(#g)" stroke-width="7" stroke-linejoin="round"/>
-      <path d="M80 35C59 40 46 56 46 77" fill="none" stroke="url(#g)" stroke-width="10" stroke-linecap="round"/>
-      <circle cx="64" cy="77" r="18" fill="none" stroke="url(#g)" stroke-width="10"/>
-      <g fill="url(#g)"><circle cx="64" cy="10" r="8"/><circle cx="111" cy="91" r="8"/><circle cx="17" cy="91" r="8"/></g>
-    </svg>
-    <a href="https://github.com/CodingRule/SixM">SixM on GitHub</a>
-  </header>
+<!--#header-->
 
-  <main>
-    <h1>SixM community server list</h1>
-    <p class="lead">Addresses of SixM servers, added by the people who run them. The SixM launcher reads this list and asks each server for its name, players and ping.</p>
-    <p class="note">SixM is pre-alpha. A server on this list can be joined with SixM's own client, which has no game attached yet. Being listed does not mean SixM's maintainers checked, run or endorse a server.</p>
-
-    <section aria-labelledby="listed">
-      <div class="section-head">
-        <h2 id="listed">Listed servers</h2>
-        <span id="count" class="count"></span>
+  <main id="main">
+    <div class="wrap hero">
+      <div>
+        <h1>An open-source multiplayer framework for GTA&nbsp;VI.</h1>
+        <p class="lead">SixM is a dedicated server, a Lua resource system, a launcher and a client, all its own code. <strong>It is pre-alpha: nothing runs inside the game yet.</strong></p>
+        <div class="actions">
+          <a class="btn primary" href="https://github.com/CodingRule/SixM">SixM on GitHub</a>
+          <a class="btn" href="https://discord.gg/PnhYQFfXGn">Join the Discord</a>
+        </div>
+        <p class="after">Or <a href="https://github.com/CodingRule/SixM/releases/latest">download v{{version}}</a> for Windows and Linux. Free, MIT licensed.</p>
       </div>
-      <p id="state" class="state">Reading the list…</p>
-      <table id="servers" hidden>
-        <thead><tr><th scope="col">Address</th><th scope="col">Join from the launcher's console</th></tr></thead>
-        <tbody id="rows"></tbody>
-      </table>
-      <p class="fine">This page shows addresses only. A web page cannot ask game servers for live details, so names and player counts are shown in the launcher, which asks each server directly.</p>
+
+      <div class="chart" id="survey">
+        <div class="chart-sheet">
+          <section class="zone surveyed" aria-labelledby="z-surveyed">
+            <svg class="contours" viewBox="0 0 600 300" preserveAspectRatio="none" aria-hidden="true">
+              <path d="M-10 52C110 14 210 104 340 62S520 22 610 84"/>
+              <path d="M-10 118C100 80 236 172 360 130S540 98 610 150"/>
+              <path d="M-10 190C140 150 226 236 380 198S530 170 610 218"/>
+              <path d="M-10 262C120 226 250 300 400 266S540 240 610 282"/>
+            </svg>
+            <div class="zone-head">
+              <h2 id="z-surveyed">Surveyed</h2>
+              <span>Works today and is tested on every change</span>
+            </div>
+            <ul class="marks">
+              <li>
+                <svg class="mark-sym" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="10" cy="10" r="1.75" fill="currentColor"/></svg>
+                <h3><span class="t">Dedicated server</span></h3>
+                <p><span class="t">Player slots, a 20&nbsp;Hz tick, state sync with distance culling, HTTP status endpoints.</span></p>
+              </li>
+              <li>
+                <svg class="mark-sym" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="10" cy="10" r="1.75" fill="currentColor"/></svg>
+                <h3><span class="t">Lua resources</span></h3>
+                <p><span class="t">Server and client scripts in Lua&nbsp;5.4: events, threads, commands, exports, an SQLite database.</span></p>
+              </li>
+              <li>
+                <svg class="mark-sym" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="10" cy="10" r="1.75" fill="currentColor"/></svg>
+                <h3><span class="t">Launcher for Windows</span></h3>
+                <p><span class="t">Server list, search, favourites, direct connect and a console on <kbd>F8</kbd>.</span></p>
+              </li>
+              <li>
+                <svg class="mark-sym" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="10" cy="10" r="1.75" fill="currentColor"/></svg>
+                <h3><span class="t">Server lists</span></h3>
+                <p><span class="t">A community list published on this site, and a live master that servers announce themselves to.</span></p>
+              </li>
+              <li>
+                <svg class="mark-sym" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="10" cy="10" r="1.75" fill="currentColor"/></svg>
+                <h3><span class="t">Headless client</span></h3>
+                <p><span class="t">Joins a server, runs its client Lua and load-tests it with hundreds of bots. No game needed.</span></p>
+              </li>
+            </ul>
+          </section>
+
+          <section class="zone reported" aria-labelledby="z-reported">
+            <div class="zone-head">
+              <h2 id="z-reported">Reported</h2>
+              <span>Tested against a stand-in, not in the game</span>
+            </div>
+            <ul class="marks">
+              <li>
+                <svg class="mark-sym" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+                <h3><span class="t">Native calls from Lua</span></h3>
+                <p><span class="t">By id, with every argument checked against the signature the script wrote.</span></p>
+              </li>
+              <li>
+                <svg class="mark-sym" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+                <h3><span class="t">Embeddable client</span></h3>
+                <p><span class="t">The client as a C library, for a program running inside the game.</span></p>
+              </li>
+            </ul>
+          </section>
+
+          <section class="zone unsurveyed" aria-labelledby="z-unsurveyed">
+            <div class="zone-head">
+              <h2 id="z-unsurveyed">Unsurveyed</h2>
+              <span>Does not exist yet</span>
+            </div>
+            <ul class="marks">
+              <li>
+                <svg class="mark-sym" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="2.6 2.1"/></svg>
+                <h3><span class="t">SixM inside the game</span></h3>
+                <p><span class="t">Its own loader, script thread and native calls. Not started. Until it exists, no one plays.</span></p>
+              </li>
+              <li>
+                <svg class="mark-sym" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="2.6 2.1"/></svg>
+                <h3><span class="t">Other players in the world, vehicles, entity ownership</span></h3>
+                <p><span class="t">Only player state is synced so far, and nothing draws it.</span></p>
+              </li>
+              <li>
+                <svg class="mark-sym" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="2.6 2.1"/></svg>
+                <h3><span class="t">UDP transport, state bags, permissions</span></h3>
+                <p><span class="t">Traffic is WebSocket over TCP for now. These are on the roadmap.</span></p>
+              </li>
+            </ul>
+          </section>
+        </div>
+        <p class="chart-foot"><span>SixM, state of the project</span><span>Corrected to v{{version}}</span></p>
+      </div>
+    </div>
+
+    <section class="band" aria-labelledby="today">
+      <div class="wrap">
+        <div class="band-head">
+          <h2 id="today">What you can do with it today</h2>
+          <p>Everything below runs on your own machine without the game. It takes one download.</p>
+        </div>
+
+        <div class="ways">
+          <article class="way">
+            <div>
+              <h3>Run a server</h3>
+              <p>Unpack the release and start it. One port carries the game traffic and the HTTP endpoints; <code>server.cfg</code> names the server and the resources it starts. The Linux build is made in CI and has not been run on a real host yet.</p>
+              <p class="more"><a href="https://github.com/CodingRule/SixM/blob/main/docs/hosting.md">Hosting guide</a></p>
+            </div>
+            <figure>
+              <pre><code><span class="c"># Windows</span>
+.\sixm-server.exe
+
+<span class="c"># Linux</span>
+./sixm-server
+
+<span class="c"># status page: http://localhost:30120/</span></code></pre>
+            </figure>
+          </article>
+
+          <article class="way">
+            <div>
+              <h3>Write a resource</h3>
+              <p>Gameplay is Lua. A resource is a folder with a manifest and scripts for the server, the client or both. If you have written for FiveM, the event and thread functions keep their names.</p>
+              <p class="more"><a href="https://github.com/CodingRule/SixM/blob/main/docs/scripting.md">Lua API reference</a></p>
+            </div>
+            <figure>
+              <pre><code><span class="c">-- resources/greeter/server.lua</span>
+<span class="c">-- A client asks to be greeted; answer only that client.</span>
+RegisterNetEvent(<span class="s">'greeter:greetMe'</span>, function()
+  local id = source
+  TriggerClientEvent(<span class="s">'greeter:greeting'</span>, id, <span class="s">'Welcome, '</span> .. GetPlayerName(id) .. <span class="s">'!'</span>)
+end)
+
+<span class="c">-- Threads can sleep without blocking the server.</span>
+Citizen.CreateThread(function()
+  while true do
+    Citizen.Wait(10000)
+    print((<span class="s">'%d player(s) online'</span>):format(GetNumPlayers()))
+  end
+end)</code></pre>
+            </figure>
+          </article>
+
+          <article class="way">
+            <div>
+              <h3>Join from the launcher</h3>
+              <p>The launcher lists servers and joins one with SixM's own client. Its console opens with <kbd>F8</kbd>, and <code>connect</code> takes an address. No game is attached: you see the server's players and what its scripts print.</p>
+              <p class="more"><a href="https://github.com/CodingRule/SixM/blob/main/docs/launcher.md">Launcher guide</a></p>
+            </div>
+            <figure>
+              <div class="console">
+                <div class="console-head"><span class="label">Console</span><span>Anything the launcher does not know is sent to the server.</span></div>
+                <p class="typed"><span class="prompt">&gt;</span> help</p>
+                <dl class="help">
+                  <div><dt>connect &lt;address&gt; [secure]</dt><dd>join a server, e.g. connect 127.0.0.1:30120</dd></div>
+                  <div><dt>disconnect</dt><dd>leave the server</dd></div>
+                  <div><dt>status</dt><dd>where this launcher is connected</dd></div>
+                  <div><dt>players</dt><dd>who is on the server</dd></div>
+                  <div><dt>name [new name]</dt><dd>show or change your player name</dd></div>
+                  <div><dt>servers</dt><dd>refresh the server list</dd></div>
+                  <div><dt>favourite add|remove|list</dt><dd>manage favourite servers</dd></div>
+                  <div><dt>master add|remove|list</dt><dd>manage master lists</dd></div>
+                  <div><dt>clear</dt><dd>empty the console</dd></div>
+                  <div><dt>quit</dt><dd>close the launcher</dd></div>
+                </dl>
+              </div>
+              <figcaption>The launcher's own <code>help</code> output.</figcaption>
+            </figure>
+          </article>
+        </div>
+      </div>
     </section>
 
-    <section aria-labelledby="add">
-      <h2 id="add">Add your server</h2>
-      <ol class="steps">
-        <li>Check your server answers from the internet: open <code>http://your-address:30120/info.json</code> from another network.</li>
-        <li>In the <a href="https://github.com/CodingRule/SixM/tree/main/servers">servers folder</a> of the SixM repository, add a file named after your server, such as <code>sunny-keys-rp.json</code>:
-<pre><code>{
-  "address": "play.example.com:30120"
-}</code></pre>
-        </li>
-        <li>Open a pull request. A check tells you if anything is wrong. Once it is merged, your server is listed within a few minutes.</li>
-      </ol>
-      <p>Only the address goes in the file. Your server's name, player count and tags come from the server itself, so the list cannot show numbers a server does not report. The full instructions are in the <a href="https://github.com/CodingRule/SixM/blob/main/servers/README.md">folder's readme</a>.</p>
+    <section class="band land" aria-labelledby="list">
+      <div class="wrap listing">
+        <div>
+          <h2 id="list">A server list anyone can add to</h2>
+          <p>Until there is an official list, the list is a folder in the repository. A server owner adds one small file with their address and opens a pull request. The launcher reads the result from this site and asks each server itself for its name, players and ping, so the list cannot show numbers a server does not report.</p>
+          <div class="actions">
+            <a class="btn" href="servers/">Open the server list</a>
+          </div>
+        </div>
+        <dl class="tally">
+          <div><dt>Listed now</dt><dd class="live" id="count">Reading the list…</dd></div>
+          <div><dt>To be listed</dt><dd>One file, one pull request</dd></div>
+          <div><dt>Read by</dt><dd>Every launcher, by default</dd></div>
+          <div><dt>The list itself</dt><dd><a href="servers.json"><code>servers.json</code></a></dd></div>
+        </dl>
+      </div>
     </section>
 
-    <section aria-labelledby="use">
-      <h2 id="use">Use this list</h2>
-      <p>The launcher reads it by default. Any program can: the list is one file.</p>
-      <p><a id="json-link" href="servers.json"><code>servers.json</code></a></p>
+    <section class="band" aria-labelledby="fivem">
+      <div class="wrap">
+        <div class="band-head">
+          <h2 id="fivem">Coming from FiveM</h2>
+          <p>SixM borrows the developer experience, not the code. Existing FiveM resources will not run unmodified.</p>
+        </div>
+        <table class="compare">
+          <thead><tr><th scope="col">In FiveM</th><th scope="col">In SixM</th><th scope="col">Notes</th></tr></thead>
+          <tbody>
+            <tr><td><code>fxmanifest.lua</code></td><td><code>manifest.lua</code></td><td>Name, version and the server, client and shared scripts.</td></tr>
+            <tr><td><code>server.cfg</code>, <code>ensure</code></td><td>The same</td><td>Hostname, slots, endpoint, convars.</td></tr>
+            <tr><td><code>RegisterNetEvent</code>, <code>TriggerClientEvent</code>, <code>TriggerServerEvent</code></td><td>Same names</td><td>Target <code>-1</code> means everyone.</td></tr>
+            <tr><td><code>Citizen.CreateThread</code>, <code>Citizen.Wait</code></td><td>Same names</td><td>Lua 5.4 only; no JavaScript or C# runtime.</td></tr>
+            <tr><td>Game natives</td><td><code>InvokeNative(id, signature, ...)</code></td><td>Only inside the game, which SixM does not reach yet. No native names or ids are shipped.</td></tr>
+            <tr><td>NUI, OneSync, state bags, ACL</td><td class="none">Not available</td><td>Player state is synced with distance culling. State bags and permissions are on the roadmap.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="band" aria-labelledby="questions">
+      <div class="wrap">
+        <div class="band-head">
+          <h2 id="questions">Plain answers</h2>
+        </div>
+        <dl class="questions">
+          <div><dt>Can I play GTA VI multiplayer with SixM today?</dt><dd>No. The server, the scripting and the launcher work and are tested, but nothing runs inside the game yet. A connection shows the server's players and script output, not a game window.</dd></div>
+          <div><dt>Does SixM contain or change GTA VI?</dt><dd>No. It does not launch, modify or contain the game. There are no game files, keys or assets in the repository.</dd></div>
+          <div><dt>Is SixM related to FiveM or Rockstar Games?</dt><dd>No. It is an independent project, not affiliated with Rockstar Games, Take-Two Interactive or Cfx.re. It borrows FiveM's developer experience, not its code.</dd></div>
+          <div><dt>Is it built on another GTA VI project?</dt><dd>No. Everything in SixM is its own: its client, its list protocol and its way of calling natives. It does not run as a plugin of anything.</dd></div>
+          <div><dt>Will my FiveM resources run on SixM?</dt><dd>Not unmodified. Events, threads, commands and exports keep the same names, but SixM has no table of native names, no NUI and no framework layer to call into.</dd></div>
+          <div><dt>How do I get my server on the SixM server list?</dt><dd>Add one small file with your server's address to the servers folder of the SixM repository and open a pull request. Once it is merged, your server is listed within a few minutes.</dd></div>
+          <div><dt>What does it cost?</dt><dd>Nothing. SixM is open source under the MIT licence.</dd></div>
+          <div><dt>When will the in-game part exist?</dt><dd>There is no date. It depends on GTA VI running on a PC, which is not SixM's work, and there is no PC release. <a href="https://github.com/CodingRule/SixM/issues/12">The roadmap</a> says what is next.</dd></div>
+        </dl>
+      </div>
+    </section>
+
+    <section class="band close" aria-labelledby="help">
+      <div class="wrap">
+        <h2 id="help">The blank part of the chart is the work.</h2>
+        <p>Networking, scripting and hosting need no game at all, and there are issues marked for a first contribution. Read the code, or come and talk.</p>
+        <div class="actions">
+          <a class="btn primary" href="https://github.com/CodingRule/SixM">SixM on GitHub</a>
+          <a class="btn" href="https://discord.gg/PnhYQFfXGn">Join the Discord</a>
+          <a class="btn" href="https://github.com/CodingRule/SixM/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22">Good first issues</a>
+        </div>
+      </div>
     </section>
   </main>
 
-  <footer>
-    <p>SixM is an independent project. It is not affiliated with Rockstar Games, Take-Two Interactive or Cfx.re.</p>
-  </footer>
+<!--#footer-->
 
-  <script src="site.js"></script>
+  <script src="site.js" data-list="servers.json"></script>
 </body>
 </html>

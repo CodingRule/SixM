@@ -1,14 +1,15 @@
 name: Server list
 
-# The community server list (servers/) and its page (site/).
+# The SixM site (site/) and the community server list (servers/).
+# Cargo.toml is watched because the pages show the current version.
 # Pull requests are checked. A push to main builds the list and publishes it
 # with GitHub Pages, where the launcher reads it.
 on:
   pull_request:
-    paths: ["servers/**", "site/**", ".github/workflows/server-list.yml"]
+    paths: ["servers/**", "site/**", "Cargo.toml", ".github/workflows/server-list.yml"]
   push:
     branches: [main]
-    paths: ["servers/**", "site/**", ".github/workflows/server-list.yml"]
+    paths: ["servers/**", "site/**", "Cargo.toml", ".github/workflows/server-list.yml"]
   workflow_dispatch:
 
 permissions:

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SixM server list: community GTA VI multiplayer servers</title>
+  <meta name="description" content="The community list of SixM servers: addresses added by the people who run them, read by the SixM launcher. How to add your own server.">
+  <link rel="canonical" href="{{site}}servers/">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:">
+  <meta name="theme-color" content="#070b10">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="SixM">
+  <meta property="og:title" content="SixM community server list">
+  <meta property="og:description" content="Addresses of SixM servers, added by the people who run them. The SixM launcher reads this list.">
+  <meta property="og:url" content="{{site}}servers/">
+  <meta property="og:image" content="{{site}}og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="SixM: an open-source multiplayer framework for GTA VI. Pre-alpha.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../site.css">
+  <script type="application/ld+json">
+{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[
+{"@type":"ListItem","position":1,"name":"SixM","item":"{{site}}"},
+{"@type":"ListItem","position":2,"name":"Server list","item":"{{site}}servers/"}]}
+  </script>
+</head>
+<body class="narrow">
+<!--#header-->
+
+  <main id="main" class="wrap">
+    <h1>SixM community server list</h1>
+    <p class="lead">Addresses of SixM servers, added by the people who run them. The SixM launcher reads this list and asks each server for its name, players and ping.</p>
+    <p class="note">SixM is pre-alpha. A server on this list can be joined with SixM's own client, which has no game attached yet. Being listed does not mean SixM's maintainers checked, run or endorse a server.</p>
+
+    <section aria-labelledby="listed">
+      <div class="section-head">
+        <h2 id="listed">Listed servers</h2>
+        <span id="count" class="count"></span>
+      </div>
+      <p id="state" class="state">Reading the list…</p>
+      <table id="servers" hidden>
+        <thead><tr><th scope="col">Address</th><th scope="col">Join from the launcher's console</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <p class="fine">This page shows addresses only. A web page cannot ask game servers for live details, so names and player counts are shown in the launcher, which asks each server directly.</p>
+    </section>
+
+    <section aria-labelledby="add">
+      <h2 id="add">Add your server</h2>
+      <ol class="steps">
+        <li>Check your server answers from the internet: open <code>http://your-address:30120/info.json</code> from another network.</li>
+        <li>In the <a href="https://github.com/CodingRule/SixM/tree/main/servers">servers folder</a> of the SixM repository, add a file named after your server, such as <code>sunny-keys-rp.json</code>:
+<pre><code>{
+  "address": "play.example.com:30120"
+}</code></pre>
+        </li>
+        <li>Open a pull request. A check tells you if anything is wrong. Once it is merged, your server is listed within a few minutes.</li>
+      </ol>
+      <p>Only the address goes in the file. Your server's name, player count and tags come from the server itself, so the list cannot show numbers a server does not report. The full instructions are in the <a href="https://github.com/CodingRule/SixM/blob/main/servers/README.md">folder's readme</a>.</p>
+    </section>
+
+    <section aria-labelledby="use">
+      <h2 id="use">Use this list</h2>
+      <p>The launcher reads it by default. Any program can: the list is one file.</p>
+      <p><a id="json-link" href="../servers.json"><code>servers.json</code></a></p>
+    </section>
+  </main>
+
+<!--#footer-->
+
+  <script src="../site.js" data-list="../servers.json"></script>
+</body>
+</html>

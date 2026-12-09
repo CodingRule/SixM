@@ -16,7 +16,7 @@ cannot make a server look fuller or closer than the server itself reports.
 
 ## The community list
 
-Published at <https://codingrule.github.io/SixM/> and read by every launcher by default
+Published at <https://codingrule.github.io/SixM/servers/> and read by every launcher by default
 (`https://codingrule.github.io/SixM/servers.json`).
 
 To add your server, put one small file in the [`servers/`](../servers/README.md) folder of the repository and open

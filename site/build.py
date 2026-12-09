@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""Builds the community server list and its page.
+"""Builds the SixM site and the community server list.
 
 Reads every servers/<name>.json, checks it, and writes:
 
     <out>/servers.json   {"servers": [{"address": "host:port", "secure": false}, ...]}
-    <out>/index.html     and the rest of site/
+    <out>/index.html     the home page, and the rest of site/ (servers/ is the list's page)
+    <out>/sitemap.xml
+
+site/og.png, the picture shown when a link is shared, is a 1200x630 capture of
+site/_og.html. Files starting with an underscore are not published.
 
 The list only holds addresses. A launcher asks each server itself for its
 name, players and ping, so nothing here can claim numbers a server does not
@@ -108,6 +112,62 @@ def collect():
     return servers, errors
 
 
+SITE_URL = "https://codingrule.github.io/SixM/"
+STATIC = {".css", ".js", ".svg", ".png", ".txt", ".ico"}
+
+
+def version():
+    """The workspace version from Cargo.toml."""
+    match = re.search(r'^version\s*=\s*"([^"]+)"', (ROOT / "Cargo.toml").read_text(encoding="utf-8"), re.M)
+    if not match:
+        raise SystemExit("error: no version in Cargo.toml")
+    return match.group(1)
+
+
+def write_site(out):
+    """Copies site/ to out, filling in the pages' shared parts, and writes sitemap.xml.
+
+    A page may hold <!--#header--> and <!--#footer--> (site/_header.html, site/_footer.html),
+    {{root}} (the way back to the site's top folder), {{site}} (its public address),
+    {{version}}, and {{cur:name}} on a link to the page called name.
+    """
+    parts = {name: (SITE / f"_{name}.html").read_text(encoding="utf-8").rstrip("\n") for name in ("header", "footer")}
+    release = version()
+    pages = []
+    for item in sorted(SITE.rglob("*")):
+        relative = item.relative_to(SITE)
+        if not item.is_file() or item.name.startswith("_") or "__pycache__" in relative.parts:
+            continue
+        target = out / relative
+        if item.suffix == ".html":
+            depth = len(relative.parts) - 1
+            # The not-found page is served for any missing path, so its links start at the site's top.
+            root = "/SixM/" if relative.name == "404.html" else "../" * depth
+            name = "home" if relative == Path("index.html") else relative.parts[0].removesuffix(".html")
+            text = item.read_text(encoding="utf-8")
+            for part, body in parts.items():
+                text = text.replace(f"<!--#{part}-->", body)
+            text = re.sub(r"\{\{cur:([a-z0-9-]+)\}\}", lambda m: ' aria-current="page"' if m.group(1) == name else "", text)
+            text = text.replace("{{root}}", root or "./").replace("{{site}}", SITE_URL).replace("{{version}}", release)
+            left = re.search(r"\{\{[^}]*\}\}|<!--#", text)
+            if left:
+                raise SystemExit(f"error: site/{relative.as_posix()}: unknown placeholder {left.group(0)}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8", newline="\n")
+            if relative.name == "index.html":
+                pages.append("/".join(relative.parts[:-1]) + ("/" if depth else ""))
+        elif item.suffix in STATIC:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(item, target)
+    urls = "".join(f"  <url><loc>{SITE_URL}{page}</loc></url>\n" for page in sorted(pages))
+    (out / "sitemap.xml").write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        f"{urls}</urlset>\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--check", action="store_true", help="validate only")
@@ -124,10 +184,7 @@ def main():
     print(f"{len(servers)} server(s) listed")
     if args.out:
         out = Path(args.out)
-        out.mkdir(parents=True, exist_ok=True)
-        for item in SITE.iterdir():
-            if item.is_file() and item.suffix in {".html", ".css", ".js", ".svg", ".txt"}:
-                shutil.copy2(item, out / item.name)
+        write_site(out)
         (out / "servers.json").write_text(json.dumps({"servers": servers}, indent=1) + "\n", encoding="utf-8")
         (out / ".nojekyll").write_text("", encoding="utf-8")
         print(f"wrote {out / 'servers.json'}")
