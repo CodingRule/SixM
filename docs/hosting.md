@@ -206,9 +206,34 @@ Resources that store data need `sql_connection` in `server.cfg` (see
 | 40 bots from `sixm-client --bots 40` on the same machine (Windows desktop, 0.3.0, debug build) | All stayed connected; each was sent the other 39; ping under 1 ms |
 | A client through a TLS reverse proxy with `--secure` | Worked with 0.1. **Not tested again** since the client was rewritten in Rust |
 | Players joining from another machine or across the internet | **Not tested yet** |
-| More than 32 players | **Not tested.** Position sync compares every player with every other, so cost grows quickly |
+| 100 to 1,000 bots, release build, bots on the same machine as the server (Windows, Ryzen 7 5800X3D, 0.4.0) | See [How many players one server holds](#how-many-players-one-server-holds) below |
 | The database with real load | **Not tested** beyond the automated tests, which use small tables |
 | The Linux executables and the systemd unit above | **Not run on a real host.** The Linux build and its test suite pass in CI |
+
+### How many players one server holds
+
+Release build of 0.4.0 on Windows 11, AMD Ryzen 7 5800X3D (8 cores, 16 threads), 32 GB. The server and the bots ran
+on the same machine, with the bots split over one `sixm-client --bots` process per 250. `sv_tickrate 20`,
+`sv_streamdistance 500`. Figures are averages over 30 seconds after the crowd had settled. "Server CPU" is the
+share of one core: the server runs on a single thread, so 100 % is its ceiling.
+
+| Bots | `--spread` | Stayed connected | Ping avg / max | Players each bot is sent | Server CPU | Server memory |
+|---:|---:|---|---|---:|---:|---:|
+| 100 | 300 m | 100 of 100 | 0.4 / 2 ms | 88 | 5 % | 22 MB |
+| 250 | 300 m | 250 of 250 | 2.1 / 8 ms | 226 | 19 % | 48 MB |
+| 500 | 300 m | 500 of 500 | 5.3 / 24 ms | 444 | 54 % | 91 MB |
+| 1,000 | 300 m | 1,000 of 1,000 | **123 / 359 ms** | 900 | **99 %** | 470 MB |
+| 1,000 | 3,000 m | 1,000 of 1,000 | 11.7 / 35 ms | 26 | 82 % | 171 MB |
+
+- **Up to 500 players in one crowd** the server keeps up with room to spare.
+- **1,000 players in one crowd is the cliff.** The server's thread is saturated, ping climbs past 100 ms and memory
+  grows as outgoing data queues up. Nobody was dropped during the 30 seconds measured.
+- **Spreading the crowd out helps the ping and memory, less the CPU.** With 1,000 players over 3,000 m, each is
+  sent only 26 others and ping stays low, but the server still uses 82 % of its core. The distance check in
+  `send_snapshots` is about a million comparisons per tick, which is small next to that, so most of the cost is
+  probably in handling 1,000 connections that each send and receive 20 frames a second. This was not profiled.
+- With everyone in one crowd, CPU grows roughly with the square of the player count (5 % → 19 % → 54 % from
+  100 → 250 → 500), because each of N players is sent the other N − 1 every tick.
 
 ### Measuring it yourself
 
