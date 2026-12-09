@@ -966,27 +966,46 @@ dependencies = [
 
 [[package]]
 name = "sixm-client"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "futures-util",
  "serde_json",
  "sixm-lua",
+ "sixm-natives",
  "sixm-protocol",
  "tokio",
  "tokio-tungstenite 0.26.2",
 ]
 
 [[package]]
+name = "sixm-client-ffi"
+version = "0.3.0"
+dependencies = [
+ "serde_json",
+ "sixm-client",
+ "sixm-server",
+ "tokio",
+]
+
+[[package]]
 name = "sixm-lua"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "mlua",
+ "serde_json",
+ "sixm-natives",
+]
+
+[[package]]
+name = "sixm-natives"
+version = "0.3.0"
+dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "sixm-protocol"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -994,7 +1013,7 @@ dependencies = [
 
 [[package]]
 name = "sixm-server"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "futures-util",

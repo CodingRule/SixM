@@ -1,0 +1,22 @@
+[package]
+name = "sixm-client-ffi"
+description = "C interface to the SixM client, for embedding it in a program hooked into the game."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+# sixm.dll / libsixm.so, declared in include/sixm.h. The rlib is for the tests.
+name = "sixm"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+sixm-client.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["rt", "time"] }
+
+[dev-dependencies]
+sixm-server = { path = "../sixm-server" }
+tokio = { version = "1", features = ["rt", "time", "sync"] }

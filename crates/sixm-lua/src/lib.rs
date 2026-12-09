@@ -177,6 +177,8 @@ impl LuaRuntime {
             .map_err(|err| format!("SixM watchdog setup failed: {err}"))?;
         let entry_points = run_bootstrap(&lua, resource_name, side, &host, &budget)
             .map_err(|err| format!("SixM bootstrap failed: {}", describe_error(&err)))?;
+        install_game_data(&lua)
+            .map_err(|err| format!("SixM game data setup failed: {}", describe_error(&err)))?;
         Ok(Self {
             resource_name: resource_name.to_owned(),
             host,
@@ -481,6 +483,58 @@ fn open_sandbox() -> mlua::Result<Lua> {
 
 /// Installs the instruction-count hook. Coroutines inherit it from the thread
 /// that creates them, so it covers scheduler threads and script coroutines.
+/// Functions that answer from the tables compiled into SixM. They need no
+/// game, so both sides have them.
+fn install_game_data(lua: &Lua) -> mlua::Result<()> {
+    use sixm_natives::{joaat, ModelCatalog};
+
+    /// A model key as scripts pass it: an integer, or a `0x...` string.
+    fn model_key(value: &Value) -> Option<u64> {
+        match value {
+            Value::Integer(i) => Some(*i as u64),
+            Value::String(s) => sixm_natives::parse_hash(&s.to_str().ok()?),
+            _ => None,
+        }
+    }
+
+    let globals = lua.globals();
+    // The 32-bit name hash GTA scripts use. Returned unsigned, as scripts write hashes.
+    globals.set(
+        "GetHashKey",
+        lua.create_function(|_, text: mlua::String| Ok(i64::from(joaat(&text.to_string_lossy()))))?,
+    )?;
+    // Model keys are 64 bits wide, so they come back as Lua integers holding the same bits
+    // (a key with the top bit set reads as a negative number). nil for a name SixM does not know.
+    globals.set(
+        "GetModelKey",
+        lua.create_function(|_, name: mlua::String| {
+            let found = ModelCatalog::bundled().get(&name.to_string_lossy());
+            Ok(found.map(|m| m.key as i64))
+        })?,
+    )?;
+    globals.set(
+        "GetModelName",
+        lua.create_function(|_, key: Value| {
+            let found = model_key(&key).and_then(|k| ModelCatalog::bundled().get_by_key(k));
+            Ok(found.map(|m| m.name.clone()))
+        })?,
+    )?;
+    // "vehicle", "ped", or nil. Accepts a name or a key.
+    globals.set(
+        "GetModelKind",
+        lua.create_function(|_, model: Value| {
+            let catalog = ModelCatalog::bundled();
+            let by_name = match &model {
+                Value::String(s) => catalog.get(&s.to_string_lossy()),
+                _ => None,
+            };
+            let found = by_name.or_else(|| model_key(&model).and_then(|k| catalog.get_by_key(k)));
+            Ok(found.map(|m| m.kind.as_str()))
+        })?,
+    )?;
+    Ok(())
+}
+
 fn install_watchdog(lua: &Lua, resource_name: &str, budget: &Rc<Budget>) -> mlua::Result<()> {
     let limit = budget.limit;
     if limit == 0 {

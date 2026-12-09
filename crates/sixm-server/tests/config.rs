@@ -102,7 +102,7 @@ fn apply_config_a_typical_server_cfg() {
         r#"
 endpoint_add_tcp "0.0.0.0:30125"
 endpoint_add_udp "0.0.0.0:30125"
-sv_hostname "Leonida Nights"
+sv_hostname "Vice Nights"
 sv_maxclients 48
 set sv_tickrate 30
 set sv_streamdistance 350.5
@@ -127,7 +127,7 @@ frobnicate 1 2
         Settings {
             port: Some(30125),
             host: Some("0.0.0.0".to_string()),
-            name: Some("Leonida Nights".to_string()),
+            name: Some("Vice Nights".to_string()),
             max_players: Some(48),
             tick_rate: Some(30),
             stream_distance: Some(350.5),
@@ -151,7 +151,7 @@ frobnicate 1 2
     assert_eq!(cfg.info_vars, info_vars);
     assert_eq!(cfg.convars["mysql_string"], "server=localhost;db=x");
     assert_eq!(cfg.convars["voice_enabled"], "true");
-    assert_eq!(cfg.convars["sv_hostname"], "Leonida Nights");
+    assert_eq!(cfg.convars["sv_hostname"], "Vice Nights");
     assert_eq!(cfg.convars["locale"], "en-GB");
     assert_eq!(cfg.replicated, ["voice_enabled"]);
     assert_eq!(cfg.unknown, [cmd("frobnicate", &["1", "2"], 18)]);

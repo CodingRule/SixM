@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::io::BufRead;
 use std::process::ExitCode;
 use std::rc::Rc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sixm_client::{Client, ClientListener, ClientOptions, DEFAULT_PORT, VERSION};
 
@@ -18,6 +18,11 @@ Usage: sixm-client [options]
       --pos <x,y,z>      starting position         (default: 0,0,0)
       --wander           walk around at random
       --secure           connect with TLS (for servers behind a TLS reverse proxy)
+      --bots <count>     load test: join as <count> wandering players named
+                         <name>-1, <name>-2, ... and print statistics
+      --spread <metres>  bots start within this distance of --pos  (default: 100)
+      --ramp <per sec>   how fast the bots join                    (default: 50)
+      --bot-scripts      bots run the server's client-side Lua too (default: off)
   -v, --version          print the version
   -h, --help             print this help
 
@@ -33,7 +38,14 @@ struct Args {
     options: ClientOptions,
     pos: Option<(f32, f32, f32)>,
     wander: bool,
+    bots: u32,
+    spread: f32,
+    ramp: f32,
+    bot_scripts: bool,
 }
+
+/// Most bots one process will run. Each is a full client with its own connection.
+const MAX_BOTS: u32 = 10_000;
 
 fn parse_pos(text: &str, separator: char) -> Option<(f32, f32, f32)> {
     let parts: Vec<f32> = text
@@ -53,6 +65,10 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Option<Args>, String
         options: ClientOptions::default(),
         pos: None,
         wander: false,
+        bots: 0,
+        spread: 100.0,
+        ramp: 50.0,
+        bot_scripts: false,
     };
     let mut argv = argv.peekable();
     while let Some(arg) = argv.next() {
@@ -90,6 +106,28 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Option<Args>, String
                 );
             }
             "--wander" => args.wander = true,
+            "--bots" => {
+                args.bots = value("--bots")?
+                    .parse()
+                    .ok()
+                    .filter(|n| (1..=MAX_BOTS).contains(n))
+                    .ok_or(format!("--bots must be a number from 1 to {MAX_BOTS}"))?;
+            }
+            "--spread" => {
+                args.spread = value("--spread")?
+                    .parse()
+                    .ok()
+                    .filter(|m: &f32| m.is_finite() && *m >= 0.0)
+                    .ok_or("--spread must be a distance in metres, 0 or more")?;
+            }
+            "--ramp" => {
+                args.ramp = value("--ramp")?
+                    .parse()
+                    .ok()
+                    .filter(|r: &f32| r.is_finite() && *r > 0.0)
+                    .ok_or("--ramp must be a number of bots per second, above 0")?;
+            }
+            "--bot-scripts" => args.bot_scripts = true,
             "--secure" => args.options.secure = true,
             other => return Err(format!("unknown option {other}")),
         }
@@ -100,17 +138,24 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Option<Args>, String
     Ok(Some(args))
 }
 
-/// Prints what happens and, with `--wander`, walks the player about.
-struct Terminal {
-    wander: bool,
+/// A slowly turning walk, as a stand-in for a player moving about.
+struct Walk {
     heading: Cell<f32>,
     last_step: Cell<Instant>,
     /// xorshift state; good enough for a random walk.
     rng: Cell<u64>,
-    done: Cell<Option<tokio::sync::oneshot::Sender<()>>>,
 }
 
-impl Terminal {
+impl Walk {
+    fn new(seed: u64) -> Walk {
+        let seed = seed | 1;
+        Walk {
+            heading: Cell::new((seed % 360) as f32),
+            last_step: Cell::new(Instant::now()),
+            rng: Cell::new(seed),
+        }
+    }
+
     /// Uniform in [0, 1).
     fn random(&self) -> f32 {
         let mut x = self.rng.get();
@@ -119,6 +164,48 @@ impl Terminal {
         x ^= x << 17;
         self.rng.set(x);
         (x >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    fn step(&self, client: &Client) {
+        const SPEED: f32 = 4.0; // metres per second
+        let dt = self
+            .last_step
+            .replace(Instant::now())
+            .elapsed()
+            .as_secs_f32();
+        let heading = (self.heading.get() + (self.random() - 0.5) * 400.0 * dt).rem_euclid(360.0);
+        self.heading.set(heading);
+        let (sin, cos) = heading.to_radians().sin_cos();
+        client.update_state(|s| {
+            s.vx = cos * SPEED;
+            s.vy = sin * SPEED;
+            s.x += s.vx * dt;
+            s.y += s.vy * dt;
+            s.heading = heading;
+        });
+    }
+}
+
+/// Prints what happens and, with `--wander`, walks the player about.
+struct Terminal {
+    wander: bool,
+    walk: Walk,
+    done: Cell<Option<tokio::sync::oneshot::Sender<()>>>,
+}
+
+/// One load-test player: walks, prints nothing, and notes when it is dropped.
+struct Bot {
+    walk: Walk,
+    dropped: Cell<bool>,
+}
+
+impl ClientListener for Bot {
+    fn tick(&self, client: &Client) {
+        self.walk.step(client);
+    }
+
+    fn disconnected(&self, _reason: &str) {
+        self.dropped.set(true);
     }
 }
 
@@ -140,26 +227,9 @@ impl ClientListener for Terminal {
     }
 
     fn tick(&self, client: &Client) {
-        if !self.wander {
-            return;
+        if self.wander {
+            self.walk.step(client);
         }
-        // Walk in a slowly turning line, as a stand-in for a player moving about.
-        const SPEED: f32 = 4.0; // metres per second
-        let dt = self
-            .last_step
-            .replace(Instant::now())
-            .elapsed()
-            .as_secs_f32();
-        let heading = (self.heading.get() + (self.random() - 0.5) * 400.0 * dt).rem_euclid(360.0);
-        self.heading.set(heading);
-        let (sin, cos) = heading.to_radians().sin_cos();
-        client.update_state(|s| {
-            s.vx = cos * SPEED;
-            s.vy = sin * SPEED;
-            s.x += s.vx * dt;
-            s.y += s.vy * dt;
-            s.heading = heading;
-        });
     }
 
     fn disconnected(&self, reason: &str) {
@@ -201,6 +271,122 @@ fn handle_line(client: &Client, line: &str) {
     }
 }
 
+/// What the bots that are still connected measure right now.
+#[derive(Debug, Default, PartialEq)]
+struct SwarmStats {
+    connected: usize,
+    dropped: usize,
+    ping_avg: f64,
+    ping_max: i32,
+    /// How many other players the average bot has in streaming range.
+    streamed_avg: f64,
+}
+
+fn swarm_stats(bots: &[(Client, Rc<Bot>)]) -> SwarmStats {
+    let mut stats = SwarmStats::default();
+    let (mut ping_sum, mut ping_count, mut streamed) = (0i64, 0i64, 0usize);
+    for (client, bot) in bots {
+        if bot.dropped.get() || !client.is_connected() {
+            stats.dropped += 1;
+            continue;
+        }
+        stats.connected += 1;
+        let ping = client.ping();
+        if ping >= 0 {
+            ping_sum += i64::from(ping);
+            ping_count += 1;
+            stats.ping_max = stats.ping_max.max(ping);
+        }
+        streamed += client
+            .players()
+            .iter()
+            .filter(|p| p.state.is_some())
+            .count();
+    }
+    if ping_count > 0 {
+        stats.ping_avg = ping_sum as f64 / ping_count as f64;
+    }
+    if stats.connected > 0 {
+        stats.streamed_avg = streamed as f64 / stats.connected as f64;
+    }
+    stats
+}
+
+/// `--bots`: join as many players and report how the server copes.
+async fn run_swarm(args: Args, seed: u64) -> ExitCode {
+    let (cx, cy, cz) = args.pos.unwrap_or((0.0, 0.0, 0.0));
+    let placement = Walk::new(seed);
+    let mut bots: Vec<(Client, Rc<Bot>)> = Vec::new();
+    let mut refused = 0u32;
+    let mut last_refusal = String::new();
+    let gap = Duration::from_secs_f32(1.0 / args.ramp);
+    println!(
+        "joining {}:{} with {} bot(s), {} per second",
+        args.options.host, args.options.port, args.bots, args.ramp
+    );
+    for n in 1..=args.bots {
+        let options = ClientOptions {
+            name: format!("{}-{n}", args.options.name),
+            run_scripts: args.bot_scripts,
+            ..args.options.clone()
+        };
+        let bot = Rc::new(Bot {
+            walk: Walk::new(seed.wrapping_mul(u64::from(n)).wrapping_add(u64::from(n))),
+            dropped: Cell::new(false),
+        });
+        match Client::connect(options, bot.clone()).await {
+            Ok(client) => {
+                // Uniform over a disc, so the crowd is as dense at the edge as in the middle.
+                let (angle, radius) = (
+                    placement.random() * std::f32::consts::TAU,
+                    placement.random().sqrt() * args.spread,
+                );
+                client.set_coords(cx + angle.cos() * radius, cy + angle.sin() * radius, cz);
+                bots.push((client, bot));
+            }
+            Err(reason) => {
+                refused += 1;
+                last_refusal = reason;
+            }
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(gap) => {}
+            _ = tokio::signal::ctrl_c() => break,
+        }
+    }
+    if refused > 0 {
+        println!("{refused} bot(s) could not join; the last reason: {last_refusal}");
+    }
+    if bots.is_empty() {
+        return ExitCode::FAILURE;
+    }
+
+    let mut report = tokio::time::interval(Duration::from_secs(5));
+    report.tick().await;
+    loop {
+        tokio::select! {
+            _ = report.tick() => {
+                let s = swarm_stats(&bots);
+                println!(
+                    "bots: {} connected, {} dropped | ping avg {:.1} ms, max {} ms | each sees {:.1} player(s)",
+                    s.connected, s.dropped, s.ping_avg, s.ping_max, s.streamed_avg
+                );
+                if s.connected == 0 {
+                    println!("every bot was dropped");
+                    return ExitCode::FAILURE;
+                }
+            }
+            _ = tokio::signal::ctrl_c() => break,
+        }
+    }
+    for (client, _) in &bots {
+        client.disconnect("Quit.");
+    }
+    // Let the close frames leave before the runtime goes away.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     let args = match parse_args(std::env::args().skip(1)) {
         Ok(Some(args)) => args,
@@ -229,11 +415,12 @@ fn main() -> ExitCode {
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(1)
             | 1;
+        if args.bots > 0 {
+            return run_swarm(args, seed).await;
+        }
         let terminal = Rc::new(Terminal {
             wander: args.wander,
-            heading: Cell::new((seed % 360) as f32),
-            last_step: Cell::new(Instant::now()),
-            rng: Cell::new(seed),
+            walk: Walk::new(seed),
             done: Cell::new(Some(done_tx)),
         });
 

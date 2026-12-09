@@ -523,7 +523,7 @@ fn handshake_rejects_wrong_protocol_empty_name_and_non_hello_first_frame() {
             Some(json!({ "t": "hello", "proto": PROTOCOL_VERSION + 1, "name": "X" })),
         )
         .await;
-        assert_eq!(proto, "protocol version mismatch (server 1, client 2)");
+        assert_eq!(proto, "protocol version mismatch (server 2, client 3)");
         let proto = expect_reject(
             port,
             Some(json!({ "t": "hello", "proto": "1", "name": "X" })),
@@ -531,7 +531,7 @@ fn handshake_rejects_wrong_protocol_empty_name_and_non_hello_first_frame() {
         .await;
         assert_eq!(
             proto,
-            "protocol version mismatch (server 1, client unknown)"
+            "protocol version mismatch (server 2, client unknown)"
         );
 
         let empty = expect_reject(
@@ -1720,10 +1720,10 @@ fn http_info_json() {
         assert_eq!(res.header("x-content-type-options"), "nosniff");
         assert_eq!(res.header("cache-control"), "no-store");
         assert_eq!(res.header("content-length"), res.body.len().to_string());
-        // Byte for byte what the Node server sends, key order included.
+        // The shape the 0.1 Node server sent, key order included; only the protocol number moved on.
         assert_eq!(
             res.body,
-            r#"{"server":"SixM","name":"Info <b>Box</b>","build":"9.9.9","protocol":1,"maxPlayers":12,"tickRate":25,"tags":["rp","eu"],"vars":{"gametype":"freeroam"},"resources":["chat","spawn"]}"#
+            r#"{"server":"SixM","name":"Info <b>Box</b>","build":"9.9.9","protocol":2,"maxPlayers":12,"tickRate":25,"tags":["rp","eu"],"vars":{"gametype":"freeroam"},"resources":["chat","spawn"]}"#
         );
     });
 }
@@ -1812,7 +1812,7 @@ fn http_status_page_is_self_contained_and_escapes_user_controlled_text() {
         assert!(html.contains("var max = 32;"));
         assert!(html.contains("players.json"));
         assert!(html.contains(&format!(
-            "<footer>SixM {} &middot; protocol 1</footer>",
+            "<footer>SixM {} &middot; protocol 2</footer>",
             env!("CARGO_PKG_VERSION")
         )));
         for external in [

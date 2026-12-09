@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use sixm_client::{Client, ClientListener, ClientOptions};
+use sixm_client::{Client, ClientListener, ClientOptions, GameBridge};
 use sixm_server::app::{App, AppOptions};
 use sixm_server::logger::Logger;
 
@@ -107,7 +107,7 @@ impl Harness {
             &config,
             "sv_hostname \"Test Server\"\nsv_maxclients 8\nsv_tickrate 60\nsv_streamdistance 100\n\
              endpoint_add_tcp \"127.0.0.1:0\"\nset welcome_message \"hi there\"\n\
-             ensure chat\nensure welcome\nensure hello\nensure probe\n",
+             ensure chat\nensure welcome\nensure hello\nensure natives\nensure probe\n",
         )
         .unwrap();
 
@@ -144,6 +144,21 @@ impl Harness {
         self.try_join(name).await.unwrap()
     }
 
+    /// Join as a client that runs inside a game.
+    async fn join_in_game(&self, name: &str, game: Rc<dyn GameBridge>) -> (Client, Rc<Lines>) {
+        let lines = Rc::new(Lines::default());
+        let options = ClientOptions {
+            port: self.app.server.port(),
+            name: name.to_string(),
+            ..ClientOptions::default()
+        };
+        let client = Client::connect_with_game(options, lines.clone(), Some(game))
+            .await
+            .unwrap();
+        self.clients.borrow_mut().push(client.clone());
+        (client, lines)
+    }
+
     async fn shutdown(self) {
         for client in self.clients.borrow().iter() {
             client.disconnect("Test over.");
@@ -159,7 +174,7 @@ fn bundled_resources_start_without_script_errors() {
         let h = Harness::boot().await;
         assert_eq!(
             h.app.resources.running(),
-            ["chat", "welcome", "hello", "probe"]
+            ["chat", "welcome", "hello", "natives", "probe"]
         );
         let errors: Vec<String> = h
             .server_log
@@ -169,6 +184,103 @@ fn bundled_resources_start_without_script_errors() {
             .cloned()
             .collect();
         assert!(errors.is_empty(), "{errors:?}");
+        h.shutdown().await;
+    });
+}
+
+/// A game whose clock reads 09:05 and whose player stands at a fixed spot.
+#[derive(Default)]
+struct StubGame {
+    calls: RefCell<Vec<String>>,
+}
+
+impl GameBridge for StubGame {
+    fn native_exists(&self, _hash: u64, name: Option<&str>) -> bool {
+        name.is_some()
+    }
+
+    fn invoke_native(
+        &self,
+        _hash: u64,
+        name: Option<&str>,
+        args: &[u64],
+        ret: &mut [u64],
+    ) -> Result<(), String> {
+        let name = name.ok_or("raw calls are not served")?;
+        self.calls
+            .borrow_mut()
+            .push(format!("{name}({})", args.len()));
+        let float = |value: f32| u64::from(value.to_bits());
+        match name {
+            "GET_CLOCK_HOURS" => ret[0] = 9,
+            "GET_CLOCK_MINUTES" => ret[0] = 5,
+            "PLAYER_PED_ID" => ret.copy_from_slice(&[1, 2]),
+            "GET_ENTITY_COORDS" => {
+                ret.copy_from_slice(&[float(7.5) | float(8.5) << 32, float(9.5)])
+            }
+            "SET_CLOCK_TIME" => {}
+            other => return Err(format!("{other} is not in this stub")),
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn the_natives_example_runs_headless_and_in_a_game() {
+    run(async {
+        let h = Harness::boot().await;
+
+        // Headless: natives are described, and calling one is refused politely.
+        let (alice, alice_lines) = h.join("Alice").await;
+        assert!(!alice.has_game());
+        alice.execute_command("game");
+        alice.execute_command("native get_entity_coords");
+        alice.execute_command("model airgator");
+        alice.execute_command("gametime");
+        assert!(alice_lines.contains("this client is headless").is_some());
+        assert!(alice_lines
+            .contains("Vector3 GET_ENTITY_COORDS(Entity entity, BOOL alive)")
+            .is_some());
+        assert!(alice_lines
+            .contains("airgator is a vehicle, key 0x10880FEC5B245C35")
+            .is_some());
+        assert!(alice_lines
+            .contains("no game is attached to this client")
+            .is_some());
+
+        // In a game: the same resource calls through the bridge.
+        let game = Rc::new(StubGame::default());
+        let (bob, bob_lines) = h.join_in_game("Bob", game.clone()).await;
+        assert!(bob.has_game());
+        bob.set_coords(1.0, 2.0, 3.0);
+        for command in [
+            "game",
+            "gametime",
+            "noon",
+            "gamepos",
+            "native SET_CLOCK_TIME",
+        ] {
+            bob.execute_command(command);
+        }
+        assert!(bob_lines
+            .contains("this client runs inside the game")
+            .is_some());
+        assert!(bob_lines.contains("09:05 in the game").is_some());
+        assert!(bob_lines.contains("it is noon").is_some());
+        assert!(bob_lines.contains("game:   7.5, 8.5, 9.5").is_some());
+        assert!(bob_lines.contains("synced: 1.0, 2.0, 3.0").is_some());
+        assert!(bob_lines.contains("in this game build: true").is_some());
+        assert!(bob_lines.any(|l| l.contains("script error")).is_none());
+        assert_eq!(
+            *game.calls.borrow(),
+            [
+                "GET_CLOCK_HOURS(0)",
+                "GET_CLOCK_MINUTES(0)",
+                "SET_CLOCK_TIME(4)",
+                "PLAYER_PED_ID(0)",
+                "GET_ENTITY_COORDS(3)",
+            ]
+        );
         h.shutdown().await;
     });
 }

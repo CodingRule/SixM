@@ -1,11 +1,12 @@
 # Wire protocol
 
-This document describes protocol version **1**, as implemented in
+This document describes protocol version **2**, as implemented in
 [`crates/sixm-protocol/src/lib.rs`](../crates/sixm-protocol/src/lib.rs). That file is the source of truth; if the two
 disagree, the code wins and this page has a bug. The server-side rules (timeouts, rate limits, close codes) are in
 [`crates/sixm-server/src/core.rs`](../crates/sixm-server/src/core.rs).
 
-The protocol did not change when SixM moved from Node.js to Rust in 0.2: a 0.1 client can join a 0.2 server.
+Version 2 (SixM 0.3) widened `model` from 32 to 64 bits, because GTA VI identifies models by 64-bit keys. Nothing
+else changed. Version 1 clients (SixM 0.1 and 0.2) are refused with a `reject` that says so.
 
 > [!WARNING]
 > SixM is pre-alpha. The protocol is not stable and will change without a compatibility period.
@@ -40,7 +41,7 @@ JSON, is not an object, has no string `t`, has an unknown `t`, or exceeds `MAX_J
 message.
 
 ```json
-{ "t": "hello", "proto": 1, "name": "Alice", "build": "..." }
+{ "t": "hello", "proto": 2, "name": "Alice", "build": "..." }
 ```
 
 ### Client → server
@@ -88,7 +89,7 @@ refuses a `hello` whose name is empty after sanitising.
 
 1. The client opens the WebSocket and sends `hello` as its first frame. A connection that has not sent it within
    5 seconds is rejected.
-2. The server answers `reject` when the first frame is not a `hello`, `proto` is not `1`, the name is empty after
+2. The server answers `reject` when the first frame is not a `hello`, `proto` is not `2`, the name is empty after
    sanitising, the server is full, or a resource refuses the player in its `playerConnecting` handler. A resource
    may also defer the decision; an unanswered deferral is rejected after 10 seconds.
 3. Otherwise the server answers `welcome`, sends `join` to the other players, and starts including the new player in
@@ -133,7 +134,7 @@ The first byte of a binary frame is its type.
 | `1` | `STATE` | client → server | The sending player's own state |
 | `2` | `SNAPSHOT` | server → client | States of the entities relevant to that client |
 
-### EntityState (34 bytes)
+### EntityState (38 bytes)
 
 Both frame types embed this structure. Offsets are relative to the start of the structure.
 
@@ -146,8 +147,8 @@ Both frame types embed this structure. Offsets are relative to the start of the 
 | 16 | 4 | float32 | `vx` | Velocity |
 | 20 | 4 | float32 | `vy` | |
 | 24 | 4 | float32 | `vz` | |
-| 28 | 4 | uint32 | `model` | Model hash |
-| 32 | 2 | uint16 | `flags` | `StateFlags` bitmask |
+| 28 | 8 | uint64 | `model` | Model key (64-bit in GTA VI); `0` when unknown |
+| 36 | 2 | uint16 | `flags` | `StateFlags` bitmask |
 
 ### StateFlags
 
@@ -163,7 +164,7 @@ Bits 5–15 are unused.
 
 These flags are fields in the wire format. Nothing in SixM drives a game from them yet.
 
-### STATE frame (client → server), 39 bytes
+### STATE frame (client → server), 43 bytes
 
 | Offset | Size | Type | Field | Notes |
 |---:|---:|---|---|---|
@@ -176,12 +177,12 @@ These flags are fields in the wire format. Nothing in SixM drives a game from th
 | 21 | 4 | float32 | `vx` | |
 | 25 | 4 | float32 | `vy` | |
 | 29 | 4 | float32 | `vz` | |
-| 33 | 4 | uint32 | `model` | |
-| 37 | 2 | uint16 | `flags` | |
+| 33 | 8 | uint64 | `model` | |
+| 41 | 2 | uint16 | `flags` | |
 
 The decoder returns nothing (the frame is treated as malformed) when:
 
-- the frame is not exactly 39 bytes,
+- the frame is not exactly 43 bytes,
 - the type byte is not `1`, or
 - any of the seven floats is not finite (NaN or ±Infinity).
 
@@ -189,7 +190,7 @@ After a player's first accepted frame, the server ignores a frame whose `seq` is
 one. "Newer" is decided with wrap-around arithmetic: less than 2³¹ ahead of the last value, so the counter may wrap
 from `0xFFFFFFFF` to `0`.
 
-### SNAPSHOT frame (server → client), 7 + 36 × N bytes
+### SNAPSHOT frame (server → client), 7 + 40 × N bytes
 
 Header:
 
@@ -199,15 +200,15 @@ Header:
 | 1 | 4 | uint32 | `tick` | Server tick the snapshot was taken on (the low 32 bits of the tick counter) |
 | 5 | 2 | uint16 | `count` | Number of entries, N |
 
-Followed by N entries of 36 bytes. Entry `i` starts at offset `7 + 36 × i`:
+Followed by N entries of 40 bytes. Entry `i` starts at offset `7 + 40 × i`:
 
 | Offset in entry | Size | Type | Field |
 |---:|---:|---|---|
 | 0 | 2 | uint16 | `id` (entity id) |
-| 2 | 34 | EntityState | state |
+| 2 | 38 | EntityState | state |
 
 A snapshot is malformed when it is shorter than 7 bytes, the type byte is not `2`, or its length is not exactly
-`7 + 36 × count`.
+`7 + 40 × count`.
 
 A snapshot holds only the entities relevant to the receiving client:
 
@@ -221,7 +222,7 @@ A snapshot holds only the entities relevant to the receiving client:
 
 ### Worked example
 
-A snapshot with one entity is `7 + 36 = 43` bytes:
+A snapshot with one entity is `7 + 40 = 47` bytes:
 
 ```
 02              type = SNAPSHOT
@@ -235,7 +236,7 @@ A snapshot with one entity is `7 + 36 = 43` bytes:
 00 00 00 00     vx = 0
 00 00 00 00     vy = 0
 00 00 00 00     vz = 0
-00 00 00 00     model = 0
+00 00 00 00 00 00 00 00     model = 0
 10 00           flags = SPRINTING
 ```
 

@@ -1,0 +1,178 @@
+/*
+ * SixM client, C interface (ABI 1). MIT licence.
+ *
+ * For programs hooked into the game: a script hook plugin, a trainer, a mod
+ * loader. Link sixm.dll / libsixm.so, built from crates/sixm-client-ffi (on
+ * Windows the import library is sixm.dll.lib). Your program owns the game
+ * side; this library owns the connection to a SixM server, the other
+ * players' states and the client-side Lua.
+ *
+ * How it runs:
+ *   - sixm_client_create starts connecting and returns at once.
+ *   - Call sixm_client_pump once per frame. All work happens inside it, on
+ *     your thread: network, timers, scripts, and every callback below.
+ *   - Scripts call game natives through your native_invoke callback. Pump
+ *     from the thread natives may be called from (the game's script thread).
+ *   - Each frame, tell the client where the local player is
+ *     (sixm_client_set_state) and read the others (sixm_client_players).
+ *
+ * Rules:
+ *   - Use one client from one thread: the thread that created it.
+ *   - No function waits for the network.
+ *   - Strings are NUL-terminated UTF-8. A string passed to a callback is
+ *     valid only during that callback.
+ *   - From inside a callback you may call anything except sixm_client_pump
+ *     (returns SIXM_E_BUSY) and sixm_client_destroy (does nothing).
+ *
+ * SixM never talks to the game's own online services and refuses to call
+ * NETWORK natives. Keep a modified game offline.
+ */
+#ifndef SIXM_H
+#define SIXM_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define SIXM_ABI_VERSION 1
+
+/* Results. */
+#define SIXM_OK               0
+#define SIXM_E_INVALID_ARG   -1
+#define SIXM_E_NOT_CONNECTED -2
+#define SIXM_E_BUSY          -3
+#define SIXM_E_INTERNAL      -4
+
+/* sixm_client_status / sixm_client_pump. */
+#define SIXM_STATUS_CONNECTING   0
+#define SIXM_STATUS_CONNECTED    1
+#define SIXM_STATUS_DISCONNECTED 2 /* left, kicked or lost: see sixm_client_last_error */
+#define SIXM_STATUS_FAILED       3 /* could not join: see sixm_client_last_error */
+
+/* sixm_entity_state.flags. */
+#define SIXM_FLAG_IN_VEHICLE 0x0001u
+#define SIXM_FLAG_AIMING     0x0002u
+#define SIXM_FLAG_SHOOTING   0x0004u
+#define SIXM_FLAG_DEAD       0x0008u
+#define SIXM_FLAG_SPRINTING  0x0010u
+
+typedef struct sixm_client sixm_client;
+
+/* What is synchronised for one player. 40 bytes. */
+typedef struct sixm_entity_state {
+    float    x, y, z;
+    float    heading;      /* degrees */
+    float    vx, vy, vz;   /* velocity */
+    uint32_t flags;        /* SIXM_FLAG_* (the low 16 bits are sent) */
+    uint64_t model;        /* 64-bit model key, 0 when unknown */
+} sixm_entity_state;
+
+typedef struct sixm_player {
+    uint16_t          id;
+    uint8_t           streamed;    /* 1: in range, `state` is meaningful */
+    uint8_t           reserved[5];
+    sixm_entity_state state;
+    char              name[64];    /* NUL-terminated, cut to fit */
+} sixm_player;
+
+/*
+ * Natives. `hash` is the id from SixM's native table (the ScriptHook VI
+ * NativeDB id) and `name` its name there, e.g. "GET_ENTITY_COORDS"; bind
+ * whichever your hook knows natives by. `name` is NULL for a raw call
+ * (InvokeNativeRaw), where only the id is known.
+ *
+ * `args` holds `argc` 8-byte cells, already packed for the game:
+ *   int, BOOL, Hash, handle   one cell
+ *   float                     one cell, the 32 bits of the float in the low half
+ *   entity reference          two cells: lo, hi
+ *   Vector3                   two cells: x | y << 32, then z
+ *   string                    one cell: pointer to NUL-terminated text, valid during the call
+ * Write the `retc` cells the native returned to `ret` (0, 1 or 2 cells, the
+ * same layouts). Return SIXM_OK, or anything else to make the script's call
+ * fail with an error instead.
+ */
+typedef int (*sixm_native_exists_fn)(void* user, uint64_t hash, const char* name);
+typedef int (*sixm_native_invoke_fn)(void* user, uint64_t hash, const char* name, const uint64_t* args,
+                                     uint32_t argc, uint64_t* ret, uint32_t retc);
+
+/* Any function pointer may be NULL. */
+typedef struct sixm_callbacks {
+    uint32_t struct_size; /* sizeof(sixm_callbacks) */
+    void*    user;        /* passed back to every callback */
+    /* Script output and script errors, one line per call. */
+    void (*log)(void* user, const char* line);
+    void (*player_joined)(void* user, uint16_t id, const char* name);
+    void (*player_left)(void* user, uint16_t id, const char* name, const char* reason);
+    void (*disconnected)(void* user, const char* reason);
+    /* Non-zero when the native can be called in the running game build. NULL: assumed callable. */
+    sixm_native_exists_fn native_exists;
+    /* NULL: no game is attached, and scripts that call natives get an error. */
+    sixm_native_invoke_fn native_invoke;
+} sixm_callbacks;
+
+typedef struct sixm_options {
+    uint32_t    struct_size;       /* sizeof(sixm_options) */
+    uint16_t    port;              /* 0: the default, 30120 */
+    uint8_t     secure;            /* non-zero: connect with TLS */
+    uint8_t     run_scripts;       /* zero: do not run the server's client-side Lua */
+    uint8_t     allow_raw_natives; /* non-zero: scripts may call natives by raw id. A wrong
+                                      signature crashes the game: leave it 0 unless you trust
+                                      every server the player joins */
+    uint8_t     reserved[3];
+    const char* host;              /* NULL: 127.0.0.1 */
+    const char* name;              /* player name; NULL: "Player" */
+    const char* build;             /* names your program in the server's log; may be NULL */
+} sixm_options;
+
+uint32_t    sixm_abi_version(void);
+const char* sixm_version(void); /* static text, e.g. "0.3.0" */
+
+/* Start connecting. NULL when an argument is unusable (a NULL options, or a
+   struct_size smaller than this library's). The options are copied; the
+   callbacks and `user` must stay valid until sixm_client_destroy returns. */
+sixm_client* sixm_client_create(const sixm_options* options, const sixm_callbacks* callbacks);
+
+/* Disconnect if needed and free the client. Callbacks may run during the
+   call and never after it. */
+void sixm_client_destroy(sixm_client* client);
+
+/* Do the client's work. Returns SIXM_STATUS_* or a negative SIXM_E_*. */
+int sixm_client_pump(sixm_client* client);
+
+int sixm_client_status(const sixm_client* client);
+
+/* Why the client is FAILED or DISCONNECTED. Copies at most `capacity` bytes
+   including the NUL; returns the full length, so >= capacity means cut. */
+size_t sixm_client_last_error(const sixm_client* client, char* buffer, size_t capacity);
+
+uint16_t sixm_client_local_id(const sixm_client* client); /* 0 while not connected */
+int32_t  sixm_client_ping(const sixm_client* client);     /* milliseconds, -1 when unknown */
+
+/* Where the local player is. Sent on the next tick, and only when changed.
+   SIXM_E_INVALID_ARG for a state holding NaN or infinity. */
+int sixm_client_set_state(sixm_client* client, const sixm_entity_state* state);
+
+/* Copy up to `capacity` other players to `out`; returns how many there are. */
+size_t sixm_client_players(const sixm_client* client, sixm_player* out, size_t capacity);
+
+/* Events. `args_json` is a JSON array such as "[1, \"two\"]", or NULL for none.
+   emit:    to the server, like Lua's TriggerServerEvent.
+   trigger: to the client-side scripts, like Lua's TriggerEvent. Use it to
+            tell scripts about the game (a key press, a spawn). */
+int sixm_client_emit(sixm_client* client, const char* event_name, const char* args_json);
+int sixm_client_trigger(sixm_client* client, const char* event_name, const char* args_json);
+
+/* Run a command line as if the player typed it. */
+int sixm_client_command(sixm_client* client, const char* line);
+
+/* Leave the server. The status turns DISCONNECTED during a later pump. */
+void sixm_client_disconnect(sixm_client* client, const char* reason);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* SIXM_H */

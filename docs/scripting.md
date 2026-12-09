@@ -229,6 +229,37 @@ end
 The server only streams players within range of a client, so position data on the client is limited to players that
 are currently streamed to it.
 
+When the client runs inside a game, the program hosting it sets the local position every frame from the game, so
+`SetLocalCoords` and `SetLocalHeading` are overwritten there. They are for the headless client.
+
+## Game natives (client)
+
+Client scripts can call GTA VI's natives when the client runs inside the game. In the headless client the same
+functions exist, `IsGameAttached()` is `false`, and a call raises an error.
+
+| Function | Avail. | Description |
+|---|:-:|---|
+| `IsGameAttached()` | C | Whether this client can call natives |
+| `Natives.NAME(...)` | C | Call a native by name |
+| `InvokeNative(name, ...)` | C | The same, with the name as a string |
+| `DoesNativeExist(name)` | C | Whether the native can be called right now |
+| `GetNativeInfo(name)` | C | Signature, namespace, id and name confidence of a native, or `nil` |
+| `InvokeNativeRaw(id, signature, ...)` | C | Call a native by id with a signature of your own. Off by default |
+| `GetHashKey(text)` | S C | The 32-bit name hash GTA scripts use |
+| `GetModelKey(name)`, `GetModelName(key)`, `GetModelKind(nameOrKey)` | S C | Look models up in SixM's catalog |
+
+```lua
+if IsGameAttached() then
+  local ped = Natives.PLAYER_PED_ID()
+  local pos = Natives.GET_ENTITY_COORDS(ped, true)
+  print(pos.x, pos.y, pos.z)
+end
+```
+
+Arguments are checked against the native's signature, `NETWORK` natives are always refused, and natives with pointer
+parameters cannot be called yet. [natives.md](natives.md) has the value types, the rules and the caveats, including
+how far to trust a native's name.
+
 ## Commands
 
 | Function | Avail. | Description |
@@ -539,6 +570,12 @@ A resource talks to the outside world only through the API on this page.
 - Values passed between resources and over the network are copied through JSON, as described
   [above](#values-that-cross-a-boundary).
 - Command names are case-sensitive.
+
+## Changes in 0.3
+
+- **Game natives on the client**, described above and in [natives.md](natives.md).
+- **`GetHashKey`, `GetModelKey`, `GetModelName`, `GetModelKind`** on both sides.
+- **Protocol version 2.** A 0.2 client cannot join a 0.3 server, or the other way round. Scripts are not affected.
 
 ## Changes since 0.1
 

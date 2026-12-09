@@ -6,6 +6,5 @@
 .DS_Store
 
 # Third-party checkouts kept locally for reference; not part of SixM
-/Leonida/
-/LeonidaContinued/
+/third_party/
 /cache/

@@ -1,7 +1,8 @@
 //! SixM client core. It is headless: it speaks the protocol, tracks the other
 //! players, and runs the client side of the server's resources. A game
-//! integration would feed it the local player's state and read remote players
-//! from it; without one, the state is set by scripts or by the caller.
+//! integration feeds it the local player's state, reads remote players from
+//! it, and gives it a [`GameBridge`] so scripts can call game natives; without
+//! one, the state is set by scripts or by the caller.
 //!
 //! Everything here is single-threaded and must run inside a tokio `LocalSet`.
 
@@ -16,13 +17,15 @@ use sixm_lua::mlua::{self, Lua, Value, Variadic};
 use sixm_lua::{lua_to_json, Host, LuaRuntime, Side};
 use sixm_protocol::command::split_command;
 use sixm_protocol::{
-    decode_snapshot, encode_state, sanitize_name, ClientResource, EntityState, Msg, COMMAND_EVENT,
-    PROTOCOL_VERSION,
+    decode_snapshot, encode_state, sanitize_name, ClientResource, Msg, COMMAND_EVENT,
 };
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
-pub use sixm_protocol::DEFAULT_PORT;
+pub mod game;
+
+pub use game::GameBridge;
+pub use sixm_protocol::{flags, EntityState, DEFAULT_PORT, PROTOCOL_VERSION};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -40,6 +43,9 @@ pub struct ClientOptions {
     pub secure: bool,
     /// Run the server's client-side Lua.
     pub run_scripts: bool,
+    /// Let scripts call natives by raw id with a signature of their own
+    /// (`InvokeNativeRaw`). Off by default: a wrong signature crashes the game.
+    pub allow_raw_natives: bool,
 }
 
 impl Default for ClientOptions {
@@ -51,6 +57,7 @@ impl Default for ClientOptions {
             build: format!("sixm-client/{VERSION}"),
             secure: false,
             run_scripts: true,
+            allow_raw_natives: false,
         }
     }
 }
@@ -79,6 +86,7 @@ pub struct RemotePlayer {
 struct Inner {
     options: ClientOptions,
     listener: Rc<dyn ClientListener>,
+    game: Option<Rc<dyn GameBridge>>,
     id: Cell<u16>,
     name: RefCell<String>,
     server_name: RefCell<String>,
@@ -112,9 +120,20 @@ fn now_ms() -> f64 {
 
 impl Client {
     /// Connect and finish the handshake. Fails with the server's reason when refused.
+    /// No game is attached: scripts that call natives get an error saying so.
     pub async fn connect(
         options: ClientOptions,
         listener: Rc<dyn ClientListener>,
+    ) -> Result<Client, String> {
+        Client::connect_with_game(options, listener, None).await
+    }
+
+    /// Like [`Client::connect`], for a client that runs inside the game:
+    /// scripts call natives through `game`.
+    pub async fn connect_with_game(
+        options: ClientOptions,
+        listener: Rc<dyn ClientListener>,
+        game: Option<Rc<dyn GameBridge>>,
     ) -> Result<Client, String> {
         let name = sanitize_name(&options.name);
         let name = if name.is_empty() {
@@ -162,6 +181,7 @@ impl Client {
         let inner = Rc::new(Inner {
             options,
             listener,
+            game,
             id: Cell::new(0),
             name: RefCell::new(name),
             server_name: RefCell::new(String::new()),
@@ -302,6 +322,21 @@ impl Client {
 
     pub fn set_heading(&self, heading: f32) {
         self.update_state(|s| s.heading = heading);
+    }
+
+    /// Replace the whole local state, as a game integration does every frame.
+    /// A state holding a non-finite number is ignored. Nothing is sent while
+    /// the state stays the same.
+    pub fn set_state(&self, state: EntityState) {
+        if state.is_sane() && state != self.inner.state.get() {
+            self.inner.state.set(state);
+            self.inner.dirty.set(true);
+        }
+    }
+
+    /// Whether a game is attached, i.e. scripts can call natives.
+    pub fn has_game(&self) -> bool {
+        self.inner.game.is_some()
     }
 
     /// Change the local state; it is sent on the next tick.
@@ -518,7 +553,14 @@ impl Client {
                 return;
             }
         };
-        if let Err(e) = register_natives(&self.inner, runtime.lua()) {
+        let installed = register_natives(&self.inner, runtime.lua()).and_then(|()| {
+            game::install(
+                runtime.lua(),
+                self.inner.game.clone(),
+                self.inner.options.allow_raw_natives,
+            )
+        });
+        if let Err(e) = installed {
             self.inner
                 .listener
                 .print(&format!("[{name}] could not start: {e}"));

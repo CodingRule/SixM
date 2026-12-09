@@ -1,0 +1,15 @@
+[package]
+name = "sixm-natives"
+description = "GTA VI native database for SixM: names, signatures, argument packing, model keys."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+
+[[bin]]
+name = "sixm-nativedb"
+path = "src/bin/sixm-nativedb.rs"

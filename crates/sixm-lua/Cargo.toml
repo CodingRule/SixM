@@ -10,3 +10,4 @@ rust-version.workspace = true
 [dependencies]
 mlua = { version = "0.11", features = ["lua54", "vendored", "serialize"] }
 serde_json.workspace = true
+sixm-natives.workspace = true

@@ -1,12 +1,13 @@
 # Architecture
 
-SixM has two programs and one shared protocol. All of it is written in Rust, in one Cargo workspace.
+SixM has two programs, one shared protocol, and a library that puts the client inside another program. All of it
+is written in Rust, in one Cargo workspace.
 
 ```mermaid
 flowchart LR
   subgraph Clients
     HC["Headless client<br/>(client Lua runtime)"]
-    GC["In-game client<br/>(planned, not built)"]
+    GC["Client embedded in a game hook<br/>(sixm.dll)"]
     WEB["Browser / tools"]
   end
 
@@ -22,7 +23,7 @@ flowchart LR
   end
 
   HC <-->|"JSON control + binary state"| WS
-  GC -.->|planned| WS
+  GC -.->|same protocol| WS
   WEB -->|GET| HTTP
   WS <--> CORE
   HTTP --> CORE
@@ -69,6 +70,22 @@ server's resources in its own Lua runtimes, and can simulate movement. It exists
 both halves of a resource be developed without a game. The connection logic is a library, so a future in-game
 client can reuse it.
 
+**Native table** (`crates/sixm-natives`). What SixM knows about the game's natives without the game: names,
+parameter and return types, and how sure the source is of each name, plus a catalog of model keys. It packs script
+values into the 8-byte cells a native takes and unpacks what comes back. It calls nothing. The table and the
+catalog are data compiled into the crate, adapted from the ScriptHook VI NativeDB (CC BY 4.0); `sixm-nativedb`
+regenerates them. See [natives.md](natives.md).
+
+**Game bridge** (`crates/sixm-client/src/game.rs`). The functions client scripts call natives with. This is where
+SixM decides what a script may call: the native must be in the table, its namespace must not be denied (`NETWORK`
+always is), and every argument must match its type. The call itself is made by a `GameBridge`, which the program
+hooked into the game provides. The headless client has none, so its scripts get an error.
+
+**C interface** (`crates/sixm-client-ffi`, `include/sixm.h`). The client as `sixm.dll` / `libsixm.so`. The host
+calls `sixm_client_pump` once per frame; that call polls the network and runs timers and scripts without waiting,
+on the host's thread. So scripts run on the thread the host pumps from, which lets a host that pumps from the
+game's script thread serve native calls directly. See [embedding.md](embedding.md).
+
 **Shared protocol** (`crates/sixm-protocol`). `src/lib.rs` defines the message types and binary layouts used by
 both sides. See [protocol.md](protocol.md).
 
@@ -82,6 +99,9 @@ statements so that a slow statement cannot hold up the tick loop.
 
 The cost of this design is that one slow script delays everything else until it yields or the watchdog stops it.
 
+The embedded client keeps the same model with no thread of its own: its tokio runtime only runs while the host is
+inside `sixm_client_pump`. Name lookups for the connection use tokio's blocking pool, as in the headless client.
+
 ## Technology
 
 | | |
@@ -91,6 +111,8 @@ The cost of this design is that one slow script delays everything else until it 
 | Networking | WebSocket over TCP (`tokio-tungstenite`), HTTP/1 with `hyper` on the same port |
 | Scripting | Lua 5.4 through `mlua`, built from the vendored Lua sources |
 | Database | SQLite through `rusqlite`, built from the bundled SQLite sources (Cargo feature `sqlite`, on by default) |
+| Native data | Table of natives and model keys compiled in, adapted from the ScriptHook VI NativeDB (CC BY 4.0) |
+| Embedding | C ABI (`include/sixm.h`), a `cdylib` built from `crates/sixm-client-ffi` |
 | Packaging | Source, or native executables for Windows x64 and Linux x64 attached to each release |
 
 ## Source layout
@@ -104,6 +126,12 @@ crates/sixm-lua/src/
   lib.rs                      Lua state setup, sandbox, watchdog, entry points
   bootstrap.lua               scheduler, events, commands, exports, vector3
   json.rs                     Lua <-> JSON conversion
+crates/sixm-natives/src/
+  lib.rs                      native table, types, argument packing, name hash
+  import.rs                   reads a ScriptHook VI NativeDB file
+  models.rs                   model names and 64-bit keys
+  bin/sixm-nativedb.rs        inspect the table, regenerate it
+crates/sixm-natives/data/     the table and the catalog (CC BY 4.0, see NOTICE.md there)
 crates/sixm-server/src/
   core.rs                     networking, players, state sync, HTTP endpoints
   config.rs                   server.cfg parser
@@ -116,22 +144,30 @@ crates/sixm-server/src/
   main.rs                     sixm-server command line
 crates/sixm-client/src/
   lib.rs                      client connection and client-side Lua functions
-  main.rs                     sixm-client command line
+  game.rs                     natives for client scripts, the GameBridge trait
+  main.rs                     sixm-client command line, bot swarm
+crates/sixm-client-ffi/src/
+  lib.rs                      the C interface
+include/sixm.h                its header
+integrations/scripthook-vi/   a host: plugin source for ScriptHook VI
 ```
 
-Tests are unit tests inside those files plus integration tests in `crates/sixm-lua/tests` and
-`crates/sixm-server/tests`. `cargo test --workspace` runs 144 of them: 8 for the protocol, 48 for the Lua runtime,
-and 88 for the server (7 unit, 13 configuration, 44 server core, 13 database, 11 end-to-end with a real client).
+Tests are unit tests inside those files plus integration tests in each crate's `tests` folder.
+`cargo test --workspace` runs 171 of them. The ones for the game-facing parts use stand-ins for the game: a fake
+`GameBridge` in `crates/sixm-client/tests/game.rs`, and C callbacks driven against a real server in
+`crates/sixm-client-ffi/tests/embed.rs`. `crates/sixm-client-ffi/tests/smoke.c` checks the header from C and is
+compiled by hand ([embedding.md](embedding.md#checking-your-build)).
 
 ## Releases
 
 Pushing a tag that starts with `v` runs `.github/workflows/release.yml`. It runs the tests, builds `sixm-server`
 and `sixm-client` in release mode on Windows and Linux, and attaches `sixm-<version>-windows-x64.zip`,
-`sixm-<version>-linux-x64.tar.gz` and `SHA256SUMS.txt` to a GitHub release. Each archive holds the two executables,
-`server.cfg`, `LICENSE` and `resources/`.
+`sixm-<version>-linux-x64.tar.gz` and `SHA256SUMS.txt` to a GitHub release. Each archive holds the server and
+client executables, `sixm-nativedb`, the embeddable library with `include/sixm.h`, `server.cfg`, `resources/`,
+`LICENSE`, and `NOTICE.md` with the CC BY 4.0 licence text for the native table compiled into the executables.
 
 ## What is not here
 
-There is no in-game client. The plan is to hook the open-source Leonida recompilation runtime, and that runtime has
-no playable game world yet, so this work is blocked upstream. Until then SixM has no rendering, no game world and no
-game natives. See the roadmap in the [README](../README.md#roadmap).
+Nothing that runs the game, and nothing that hooks it: both are other projects' work, and SixM plugs into a hook
+through the C interface. Nothing draws remote players yet. None of the game-facing code has been run in the game.
+See [game-integration.md](game-integration.md) and the roadmap in the [README](../README.md#roadmap).

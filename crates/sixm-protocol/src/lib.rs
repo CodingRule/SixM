@@ -10,7 +10,8 @@ use serde_json::Value;
 
 pub mod command;
 
-pub const PROTOCOL_VERSION: u32 = 1;
+/// 2: `EntityState::model` widened to 64 bits (GTA VI model keys are 64-bit).
+pub const PROTOCOL_VERSION: u32 = 2;
 pub const DEFAULT_PORT: u16 = 30120;
 
 pub const MAX_NAME_LENGTH: usize = 32;
@@ -38,7 +39,7 @@ pub mod flags {
 }
 
 /// x y z | heading | vx vy vz | model | flags
-pub const STATE_SIZE: usize = 12 + 4 + 12 + 4 + 2;
+pub const STATE_SIZE: usize = 12 + 4 + 12 + 8 + 2;
 const STATE_HEADER: usize = 1 + 4; // type + seq
 const SNAPSHOT_HEADER: usize = 1 + 4 + 2; // type + tick + count
 const SNAPSHOT_ENTRY: usize = 2 + STATE_SIZE; // id + state
@@ -54,8 +55,8 @@ pub struct EntityState {
     pub vx: f32,
     pub vy: f32,
     pub vz: f32,
-    /// Model hash.
-    pub model: u32,
+    /// Model key. GTA VI identifies models by 64-bit keys, not 32-bit hashes.
+    pub model: u64,
     /// [`flags`] bitmask.
     pub flags: u16,
 }
@@ -102,8 +103,8 @@ impl EntityState {
             vx: f(16),
             vy: f(20),
             vz: f(24),
-            model: u32::from_le_bytes([b[28], b[29], b[30], b[31]]),
-            flags: u16::from_le_bytes([b[32], b[33]]),
+            model: u64::from_le_bytes([b[28], b[29], b[30], b[31], b[32], b[33], b[34], b[35]]),
+            flags: u16::from_le_bytes([b[36], b[37]]),
         }
     }
 }
@@ -283,7 +284,7 @@ mod tests {
             vx: 0.5,
             vy: 0.0,
             vz: -1.0,
-            model: 0xDEAD_BEEF,
+            model: 0xA10B_B1F7_EDA7_D841,
             flags: flags::AIMING | flags::SPRINTING,
         }
     }
@@ -291,23 +292,24 @@ mod tests {
     #[test]
     fn state_round_trips_and_has_the_documented_size() {
         let buf = encode_state(7, &sample());
-        assert_eq!(buf.len(), 39);
+        assert_eq!(buf.len(), 43);
         assert_eq!(decode_state(&buf), Some((7, sample())));
     }
 
     #[test]
-    fn state_bytes_match_the_0_1_implementation() {
-        // Bytes produced by the 0.1 (Node.js) implementation for seq 258 and the state below: protocol v1 must not drift.
-        let expected: [u8; 39] = [
+    fn state_bytes_are_pinned() {
+        // Protocol v2 for seq 258 and the state below. v1 (0.1 and 0.2) had a 4-byte model here;
+        // everything before the model is unchanged from the bytes the 0.1 implementation produced.
+        let expected: [u8; 43] = [
             1, 2, 1, 0, 0, 0, 0, 128, 63, 0, 0, 0, 64, 0, 0, 64, 64, 0, 0, 180, 66, 0, 0, 0, 0, 0,
-            0, 0, 0, 0, 0, 0, 0, 4, 3, 2, 1, 5, 0,
+            0, 0, 0, 0, 0, 0, 0, 8, 7, 6, 5, 4, 3, 2, 1, 5, 0,
         ];
         let state = EntityState {
             x: 1.0,
             y: 2.0,
             z: 3.0,
             heading: 90.0,
-            model: 0x0102_0304,
+            model: 0x0102_0304_0506_0708,
             flags: 5,
             ..Default::default()
         };
@@ -317,7 +319,7 @@ mod tests {
     #[test]
     fn malformed_and_non_finite_states_are_refused() {
         let mut buf = encode_state(1, &sample());
-        assert!(decode_state(&buf[..38]).is_none());
+        assert!(decode_state(&buf[..42]).is_none());
         buf[0] = bin::SNAPSHOT;
         assert!(decode_state(&buf).is_none());
         let nan = EntityState {
@@ -340,7 +342,7 @@ mod tests {
             ..Default::default()
         };
         let buf = encode_snapshot(42, [(1u16, &a), (65535u16, &b)]);
-        assert_eq!(buf.len(), 7 + 2 * 36);
+        assert_eq!(buf.len(), 7 + 2 * 40);
         assert_eq!(decode_snapshot(&buf), Some((42, vec![(1, a), (65535, b)])));
         assert_eq!(decode_snapshot(&encode_snapshot(3, [])), Some((3, vec![])));
         assert!(decode_snapshot(&buf[..buf.len() - 1]).is_none());
@@ -349,14 +351,14 @@ mod tests {
     #[test]
     fn control_messages_use_the_wire_field_names() {
         let hello = Msg::Hello {
-            proto: 1,
+            proto: PROTOCOL_VERSION,
             name: "Alice".into(),
             build: Some("x".into()),
             token: None,
         };
         assert_eq!(
             hello.encode(),
-            r#"{"t":"hello","proto":1,"name":"Alice","build":"x"}"#
+            r#"{"t":"hello","proto":2,"name":"Alice","build":"x"}"#
         );
         let welcome = Msg::Welcome {
             id: 2,

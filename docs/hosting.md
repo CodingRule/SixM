@@ -27,11 +27,11 @@ extracted folder:
 On Linux:
 
 ```sh
-tar -xzf sixm-0.2.0-linux-x64.tar.gz
+tar -xzf sixm-0.3.0-linux-x64.tar.gz
 ```
 
 ```sh
-cd sixm-0.2.0
+cd sixm-0.3.0
 ```
 
 ```sh
@@ -62,7 +62,7 @@ release comes with a `SHA256SUMS.txt` file if you want to check a download. On W
 with the line for the zip:
 
 ```powershell
-Get-FileHash .\sixm-0.2.0-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\sixm-0.3.0-windows-x64.zip -Algorithm SHA256
 ```
 
 On Linux, with `SHA256SUMS.txt` in the same folder as the archive:
@@ -203,11 +203,28 @@ Resources that store data need `sql_connection` in `server.cfg` (see
 |---|---|
 | 32 players on a 32-slot server, through the machine's LAN address (Windows desktop, 0.2.0) | Every client received 20 snapshots per second, no errors, about 13 MB of server memory |
 | A 33rd player | Refused with "server is full" |
+| 40 bots from `sixm-client --bots 40` on the same machine (Windows desktop, 0.3.0, debug build) | All stayed connected; each was sent the other 39; ping under 1 ms |
 | A client through a TLS reverse proxy with `--secure` | Worked with 0.1. **Not tested again** since the client was rewritten in Rust |
 | Players joining from another machine or across the internet | **Not tested yet** |
 | More than 32 players | **Not tested.** Position sync compares every player with every other, so cost grows quickly |
 | The database with real load | **Not tested** beyond the automated tests, which use small tables |
 | The Linux executables and the systemd unit above | **Not run on a real host.** The Linux build and its test suite pass in CI |
+
+### Measuring it yourself
+
+The headless client can join as many players at once:
+
+```sh
+sixm-client --host 127.0.0.1 --bots 200 --spread 300
+```
+
+Each bot is a full client with its own connection, walking at random within `--spread` metres of `--pos`. Every
+five seconds the client prints how many bots are still connected, their ping, and how many other players each one
+is being sent, which is what `sv_streamdistance` controls. Set `sv_maxclients` high enough first. Bots do not run the
+server's client-side Lua unless you add `--bot-scripts`.
+
+Bots on the same machine as the server measure the server, not a network. Run them from another machine to see
+both.
 
 ## Limits to know before going public
 

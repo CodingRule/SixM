@@ -31,15 +31,25 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
       - name: Build
-        run: cargo build --release --locked -p sixm-server -p sixm-client
+        run: cargo build --release --locked -p sixm-server -p sixm-client -p sixm-client-ffi -p sixm-natives
       - name: Package
         shell: bash
         run: |
           dir="sixm-${GITHUB_REF_NAME#v}"
           mkdir -p "stage/$dir"
           cp "target/release/sixm-server${{ matrix.exe }}" "target/release/sixm-client${{ matrix.exe }}" "stage/$dir/"
-          cp server.cfg LICENSE "stage/$dir/"
+          cp "target/release/sixm-nativedb${{ matrix.exe }}" "stage/$dir/"
+          cp server.cfg LICENSE NOTICE.md "stage/$dir/"
+          cp crates/sixm-natives/data/LICENSE-CC-BY-4.0.txt "stage/$dir/"
           cp -r resources "stage/$dir/"
+          # The embeddable client: the library, its import library on Windows, and the header.
+          mkdir -p "stage/$dir/embed"
+          cp include/sixm.h "stage/$dir/embed/"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp target/release/sixm.dll target/release/sixm.dll.lib "stage/$dir/embed/"
+          else
+            cp target/release/libsixm.so "stage/$dir/embed/"
+          fi
           cd stage
           if [ "${{ runner.os }}" = "Windows" ]; then
             7z a -tzip "../$dir-${{ matrix.name }}.zip" "$dir" > /dev/null
