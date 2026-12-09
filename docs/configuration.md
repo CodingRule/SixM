@@ -41,6 +41,9 @@ If there is no configuration file, the server logs a warning, uses the defaults 
 | `sv_tickrate` | `sv_tickrate 20` | `20` | Ticks per second, 1 to 240: how often snapshots are sent and sleeping script threads are woken |
 | `sv_streamdistance` | `sv_streamdistance 500` | `500` | Players further apart than this are not sent to each other. `0` or less means no limit |
 | `sv_proxies` | `sv_proxies "127.0.0.1, 10.0.0.5"` | none | Reverse proxies whose `X-Forwarded-For` is believed. The header from any other peer is ignored |
+| `sv_master` | `sv_master "http://list.example.com:30110"` | none | Live master lists the server announces itself to, once a minute. Several are separated by spaces or commas. Without it the server announces nowhere. See [server-list.md](server-list.md) |
+| `sv_listing_address` | `sv_listing_address "play.example.com:443"` | the announcing IP and the server's port | The `host:port` a master should list instead of the bare IP address. It must resolve to this server |
+| `sv_listing_secure` | `sv_listing_secure true` | `false` | The listing address is served with TLS (a reverse proxy in front of the server) |
 | `ensure` | `ensure hello` | | Start the resource named `hello`. `start` means the same |
 | `stop` | `stop hello` | | Take a resource back off the start list |
 | `set` | `set mykey value` | | Set a convar |

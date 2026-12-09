@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SixM community server list</title>
+  <meta name="description" content="Addresses of SixM servers, added by the people who run them. The SixM launcher reads this list.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:">
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+  <header class="top">
+    <svg class="mark" viewBox="0 0 128 128" role="img" aria-label="SixM">
+      <defs>
+        <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="16" y1="8" x2="112" y2="120">
+          <stop offset="0" stop-color="#e0218a"/><stop offset=".55" stop-color="#ff5a4d"/><stop offset="1" stop-color="#ff9a1f"/>
+        </linearGradient>
+      </defs>
+      <path d="M64 10 111 37v54L64 118 17 91V37z" fill="none" stroke="url(#g)" stroke-width="7" stroke-linejoin="round"/>
+      <path d="M80 35C59 40 46 56 46 77" fill="none" stroke="url(#g)" stroke-width="10" stroke-linecap="round"/>
+      <circle cx="64" cy="77" r="18" fill="none" stroke="url(#g)" stroke-width="10"/>
+      <g fill="url(#g)"><circle cx="64" cy="10" r="8"/><circle cx="111" cy="91" r="8"/><circle cx="17" cy="91" r="8"/></g>
+    </svg>
+    <a href="https://github.com/CodingRule/SixM">SixM on GitHub</a>
+  </header>
+
+  <main>
+    <h1>SixM community server list</h1>
+    <p class="lead">Addresses of SixM servers, added by the people who run them. The SixM launcher reads this list and asks each server for its name, players and ping.</p>
+    <p class="note">SixM is pre-alpha. A server on this list can be joined with SixM's own client, which has no game attached yet. Being listed does not mean SixM's maintainers checked, run or endorse a server.</p>
+
+    <section aria-labelledby="listed">
+      <div class="section-head">
+        <h2 id="listed">Listed servers</h2>
+        <span id="count" class="count"></span>
+      </div>
+      <p id="state" class="state">Reading the list…</p>
+      <table id="servers" hidden>
+        <thead><tr><th scope="col">Address</th><th scope="col">Join from the launcher's console</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <p class="fine">This page shows addresses only. A web page cannot ask game servers for live details, so names and player counts are shown in the launcher, which asks each server directly.</p>
+    </section>
+
+    <section aria-labelledby="add">
+      <h2 id="add">Add your server</h2>
+      <ol class="steps">
+        <li>Check your server answers from the internet: open <code>http://your-address:30120/info.json</code> from another network.</li>
+        <li>In the <a href="https://github.com/CodingRule/SixM/tree/main/servers">servers folder</a> of the SixM repository, add a file named after your server, such as <code>sunny-keys-rp.json</code>:
+<pre><code>{
+  "address": "play.example.com:30120"
+}</code></pre>
+        </li>
+        <li>Open a pull request. A check tells you if anything is wrong. Once it is merged, your server is listed within a few minutes.</li>
+      </ol>
+      <p>Only the address goes in the file. Your server's name, player count and tags come from the server itself, so the list cannot show numbers a server does not report. The full instructions are in the <a href="https://github.com/CodingRule/SixM/blob/main/servers/README.md">folder's readme</a>.</p>
+    </section>
+
+    <section aria-labelledby="use">
+      <h2 id="use">Use this list</h2>
+      <p>The launcher reads it by default. Any program can: the list is one file.</p>
+      <p><a id="json-link" href="servers.json"><code>servers.json</code></a></p>
+    </section>
+  </main>
+
+  <footer>
+    <p>SixM is an independent project. It is not affiliated with Rockstar Games, Take-Two Interactive or Cfx.re.</p>
+  </footer>
+
+  <script src="site.js"></script>
+</body>
+</html>

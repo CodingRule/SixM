@@ -234,31 +234,26 @@ When the client runs inside a game, the program hosting it sets the local positi
 
 ## Game natives (client)
 
-Client scripts can call GTA VI's natives when the client runs inside the game. In the headless client the same
-functions exist, `IsGameAttached()` is `false`, and a call raises an error.
+Client scripts can call the game's natives when the client runs inside the game and the program hosting it allows
+that. In the headless client and the launcher the same functions exist, `IsGameAttached()` is `false`, and a call
+raises an error.
 
 | Function | Avail. | Description |
 |---|:-:|---|
-| `IsGameAttached()` | C | Whether this client can call natives |
-| `Natives.NAME(...)` | C | Call a native by name |
-| `InvokeNative(name, ...)` | C | The same, with the name as a string |
-| `DoesNativeExist(name)` | C | Whether the native can be called right now |
-| `GetNativeInfo(name)` | C | Signature, namespace, id and name confidence of a native, or `nil` |
-| `InvokeNativeRaw(id, signature, ...)` | C | Call a native by id with a signature of your own. Off by default |
+| `IsGameAttached()` | C | Whether a game is behind this client |
+| `InvokeNative(id, signature, ...)` | C | Call a native by its id, with a signature the script writes |
+| `DoesNativeExist(id)` | C | Whether the native can be called right now |
 | `GetHashKey(text)` | S C | The 32-bit name hash GTA scripts use |
-| `GetModelKey(name)`, `GetModelName(key)`, `GetModelKind(nameOrKey)` | S C | Look models up in SixM's catalog |
 
 ```lua
 if IsGameAttached() then
-  local ped = Natives.PLAYER_PED_ID()
-  local pos = Natives.GET_ENTITY_COORDS(ped, true)
+  local pos = InvokeNative(POSITION_OF, { args = { 'entity', 'bool' }, returns = 'vector3' }, ped, true)
   print(pos.x, pos.y, pos.z)
 end
 ```
 
-Arguments are checked against the native's signature, `NETWORK` natives are always refused, and natives with pointer
-parameters cannot be called yet. [natives.md](natives.md) has the value types, the rules and the caveats, including
-how far to trust a native's name.
+SixM ships no table of natives: no names, no ids. [natives.md](natives.md) has the type names, the rules and what
+protects the player.
 
 ## Commands
 
@@ -571,10 +566,15 @@ A resource talks to the outside world only through the API on this page.
   [above](#values-that-cross-a-boundary).
 - Command names are case-sensitive.
 
+## Changes in 0.4
+
+- **Natives are called by id.** `InvokeNative(id, signature, ...)` replaces calling by name. `Natives`,
+  `GetNativeInfo`, `InvokeNativeRaw`, `GetModelKey`, `GetModelName` and `GetModelKind` are gone, with the table
+  they read. See [natives.md](natives.md#changes-in-04).
+
 ## Changes in 0.3
 
-- **Game natives on the client**, described above and in [natives.md](natives.md).
-- **`GetHashKey`, `GetModelKey`, `GetModelName`, `GetModelKind`** on both sides.
+- **Game natives on the client** and `GetHashKey`.
 - **Protocol version 2.** A 0.2 client cannot join a 0.3 server, or the other way round. Scripts are not affected.
 
 ## Changes since 0.1

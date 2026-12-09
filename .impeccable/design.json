@@ -1,0 +1,184 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-09T00:00:00Z",
+  "title": "Design System: SixM",
+  "extensions": {
+    "colorMeta": {
+      "water": { "role": "neutral", "displayName": "Water", "canonical": "#070b10", "tonalRamp": ["#070b10", "#0c121a", "#121a24", "#1a2531", "#2a3948", "#465a6d", "#8298ab", "#d5dee6"] },
+      "water-raised": { "role": "neutral", "displayName": "Water Raised", "canonical": "#0c121a", "tonalRamp": ["#070b10", "#0c121a", "#121a24", "#1a2531", "#2a3948", "#465a6d", "#8298ab", "#d5dee6"] },
+      "water-rule": { "role": "neutral", "displayName": "Water Rule", "canonical": "#1a2531", "tonalRamp": ["#070b10", "#0c121a", "#121a24", "#1a2531", "#2a3948", "#465a6d", "#8298ab", "#d5dee6"] },
+      "land": { "role": "neutral", "displayName": "Land", "canonical": "#14140e", "tonalRamp": ["#14140e", "#1c1b13", "#2c2b1f", "#45432f", "#6b684a", "#99967a", "#c4c2ad", "#e9e8dd"] },
+      "land-raised": { "role": "neutral", "displayName": "Land Raised", "canonical": "#1c1b13", "tonalRamp": ["#14140e", "#1c1b13", "#2c2b1f", "#45432f", "#6b684a", "#99967a", "#c4c2ad", "#e9e8dd"] },
+      "land-rule": { "role": "neutral", "displayName": "Land Rule", "canonical": "#2c2b1f", "tonalRamp": ["#14140e", "#1c1b13", "#2c2b1f", "#45432f", "#6b684a", "#99967a", "#c4c2ad", "#e9e8dd"] },
+      "ink": { "role": "neutral", "displayName": "Ink", "canonical": "#dcdfd2", "tonalRamp": ["#2f312a", "#4f5247", "#6c6f62", "#878a7b", "#a3a696", "#c0c3b4", "#dcdfd2", "#eef0e8"] },
+      "ink-soft": { "role": "neutral", "displayName": "Ink Soft", "canonical": "#a3a696", "tonalRamp": ["#2f312a", "#4f5247", "#6c6f62", "#878a7b", "#a3a696", "#c0c3b4", "#dcdfd2", "#eef0e8"] },
+      "ink-faint": { "role": "neutral", "displayName": "Ink Faint", "canonical": "#878a7b", "tonalRamp": ["#2f312a", "#4f5247", "#6c6f62", "#878a7b", "#a3a696", "#c0c3b4", "#dcdfd2", "#eef0e8"] },
+      "depth-1": { "role": "secondary", "displayName": "Depth 1", "canonical": "#a4d3e8", "tonalRamp": ["#0e2536", "#163852", "#1f4e72", "#2f6d95", "#4c91b7", "#74b4d3", "#a4d3e8", "#d3eaf4"] },
+      "depth-2": { "role": "secondary", "displayName": "Depth 2", "canonical": "#74b4d3", "tonalRamp": ["#0e2536", "#163852", "#1f4e72", "#2f6d95", "#4c91b7", "#74b4d3", "#a4d3e8", "#d3eaf4"] },
+      "depth-3": { "role": "secondary", "displayName": "Depth 3", "canonical": "#4c91b7", "tonalRamp": ["#0e2536", "#163852", "#1f4e72", "#2f6d95", "#4c91b7", "#74b4d3", "#a4d3e8", "#d3eaf4"] },
+      "depth-4": { "role": "secondary", "displayName": "Depth 4", "canonical": "#2f6d95", "tonalRamp": ["#0e2536", "#163852", "#1f4e72", "#2f6d95", "#4c91b7", "#74b4d3", "#a4d3e8", "#d3eaf4"] },
+      "depth-5": { "role": "secondary", "displayName": "Depth 5", "canonical": "#1f4e72", "tonalRamp": ["#0e2536", "#163852", "#1f4e72", "#2f6d95", "#4c91b7", "#74b4d3", "#a4d3e8", "#d3eaf4"] },
+      "depth-6": { "role": "secondary", "displayName": "Depth 6", "canonical": "#163852", "tonalRamp": ["#0e2536", "#163852", "#1f4e72", "#2f6d95", "#4c91b7", "#74b4d3", "#a4d3e8", "#d3eaf4"] },
+      "magenta": { "role": "primary", "displayName": "Chart Magenta", "canonical": "#e0218a", "tonalRamp": ["#2a0d1f", "#5a1040", "#8f1560", "#c91979", "#e0218a", "#ee3d9d", "#ff8cc9", "#ffd3ea"] },
+      "magenta-wash": { "role": "primary", "displayName": "Magenta Wash", "canonical": "#2a0d1f", "tonalRamp": ["#2a0d1f", "#5a1040", "#8f1560", "#c91979", "#e0218a", "#ee3d9d", "#ff8cc9", "#ffd3ea"] },
+      "magenta-ink": { "role": "primary", "displayName": "Magenta Ink", "canonical": "#ff8cc9", "tonalRamp": ["#2a0d1f", "#5a1040", "#8f1560", "#c91979", "#e0218a", "#ee3d9d", "#ff8cc9", "#ffd3ea"] },
+      "on-magenta": { "role": "primary", "displayName": "On Magenta", "canonical": "#14030c", "tonalRamp": ["#14030c", "#2a0d1f", "#5a1040", "#8f1560", "#c91979", "#e0218a", "#ff8cc9", "#ffd3ea"] },
+      "coral": { "role": "tertiary", "displayName": "Light Coral", "canonical": "#ff6a5e", "tonalRamp": ["#2a1210", "#47201c", "#8a332c", "#c94a40", "#ff6a5e", "#ff8f85", "#ffb0a8", "#ffdcd8"] },
+      "orange": { "role": "tertiary", "displayName": "Light Orange", "canonical": "#ff9a1f", "tonalRamp": ["#2b1d07", "#4a3410", "#8a5510", "#c97614", "#ff9a1f", "#ffb353", "#ffc57a", "#ffe6c4"] },
+      "error-ink": { "role": "tertiary", "displayName": "Error Ink", "canonical": "#ffb0a8", "tonalRamp": ["#2a1210", "#47201c", "#8a332c", "#c94a40", "#ff6a5e", "#ff8f85", "#ffb0a8", "#ffdcd8"] }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Display", "purpose": "The server-list site's page heading only. The launcher has no display size." },
+      "headline": { "displayName": "Headline", "purpose": "The selected server's name in the detail panel; the empty state's heading." },
+      "title": { "displayName": "Title", "purpose": "The toolbar's view name; italic at the same size for figures in the facts strip." },
+      "body": { "displayName": "Body", "purpose": "Everything in the launcher. Names and field labels at 600." },
+      "body-small": { "displayName": "Small", "purpose": "Tag lines, the status bar, the list foot, hints under actions." },
+      "label": { "displayName": "Label", "purpose": "Uppercase column headers, terms, block headings, the console's title." },
+      "sounding": { "displayName": "Sounding", "purpose": "Italic ping figure on its depth tint; 11px in the depth key." },
+      "mono": { "displayName": "Mono", "purpose": "The console log and prompt, address fields." },
+      "mono-small": { "displayName": "Mono Small", "purpose": "Addresses in rows, resource chips, inline code." }
+    },
+    "shadows": [
+      { "name": "console-cast", "value": "0 -18px 40px -12px rgba(0, 0, 0, .7)", "purpose": "The one shadow: a black cast above the console where it overlies the list." },
+      { "name": "selection-edge", "value": "inset 0 0 0 1px #e0218a", "purpose": "Draws the 1px magenta outline of the selected table row." }
+    ],
+    "motion": [
+      { "name": "ease", "value": "cubic-bezier(.16, 1, .3, 1)", "purpose": "Long ease-out for the console sliding up (200ms)." },
+      { "name": "console-exit", "value": "160ms ease-in", "purpose": "The console leaving: transform and opacity." },
+      { "name": "state", "value": "150ms", "purpose": "Colour, background and border changes on buttons and rail items." },
+      { "name": "turn", "value": "0.9s linear infinite", "purpose": "The refresh icon turning while a refresh is running." },
+      { "name": "pulse", "value": "1.2s ease-in-out infinite (opacity to .45)", "purpose": "Skeleton bars; the connecting lamp pulses at 1s." },
+      { "name": "reduced-motion", "value": "animation: none; transition: none", "purpose": "With prefers-reduced-motion every animation and transition is removed." }
+    ],
+    "breakpoints": [
+      { "name": "launcher-minimum", "value": "940px" },
+      { "name": "launcher-narrow", "value": "1060px" },
+      { "name": "site-narrow", "value": "560px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Button",
+      "kind": "button",
+      "refersTo": "button",
+      "description": "The default action: a labelled rectangle on land, with an optional 16px line icon.",
+      "html": "<button class=\"ds-btn\"><svg viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"M16 10a6 6 0 1 1-1.8-4.3\"/><path d=\"M16.4 3.2v3.4H13\"/></svg><span>Refresh</span></button>",
+      "css": ".ds-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 12px; background: #1c1b13; border: 1px solid #2c2b1f; border-radius: 2px; color: #dcdfd2; font: 500 13px/1 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif; cursor: pointer; transition: background-color .15s, border-color .15s, color .15s; } .ds-btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; } .ds-btn:hover { border-color: #878a7b; } .ds-btn:active { background: #14140e; } .ds-btn:focus-visible { outline: 2px solid #ff8cc9; outline-offset: 1px; }"
+    },
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary-wide",
+      "description": "The one primary action of a view. Full width and 38px in the detail panel.",
+      "html": "<button class=\"ds-btn-primary\">Connect</button>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; justify-content: center; width: 284px; height: 38px; padding: 0 12px; background: #e0218a; border: 1px solid #e0218a; border-radius: 2px; color: #14030c; font: 600 14px/1 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif; cursor: pointer; transition: background-color .15s, border-color .15s, color .15s; } .ds-btn-primary:hover { background: #ee3d9d; border-color: #ee3d9d; } .ds-btn-primary:active { background: #c91979; } .ds-btn-primary:focus-visible { outline: 2px solid #ff8cc9; outline-offset: 1px; }"
+    },
+    {
+      "name": "Danger Button",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "Disconnect: coral outline and label, no fill.",
+      "html": "<button class=\"ds-btn-danger\">Disconnect</button>",
+      "css": ".ds-btn-danger { display: inline-flex; align-items: center; justify-content: center; height: 32px; padding: 0 12px; background: none; border: 1px solid #ff6a5e; border-radius: 2px; color: #ff6a5e; font: 500 13px/1 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif; cursor: pointer; transition: background-color .15s; } .ds-btn-danger:hover { background: #2a1210; } .ds-btn-danger:focus-visible { outline: 2px solid #ff8cc9; outline-offset: 1px; }"
+    },
+    {
+      "name": "Rail",
+      "kind": "nav",
+      "refersTo": "rail-button",
+      "description": "The 68px navigation rail: icon over an 11px label. Current page in magenta wash; the open console raised without magenta.",
+      "html": "<nav class=\"ds-rail\"><button class=\"ds-rail-btn\" aria-current=\"page\"><svg viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"M3 5h14M3 10h14M3 15h14\"/></svg><span>Servers</span></button><button class=\"ds-rail-btn\"><svg viewBox=\"0 0 20 20\" aria-hidden=\"true\"><circle cx=\"10\" cy=\"10\" r=\"7\"/><path d=\"M10 6v4.3l2.8 1.7\"/></svg><span>Recent</span></button><button class=\"ds-rail-btn\" aria-pressed=\"true\"><svg viewBox=\"0 0 20 20\" aria-hidden=\"true\"><rect x=\"2.5\" y=\"4\" width=\"15\" height=\"12\" rx=\"1\"/><path d=\"m5.8 8 2.4 2-2.4 2M10.5 12.3h3.5\"/></svg><span>Console</span></button></nav>",
+      "css": ".ds-rail { display: flex; flex-direction: column; gap: 2px; width: 68px; padding: 10px 6px; background: #14140e; border-right: 1px solid #2c2b1f; } .ds-rail-btn { display: grid; justify-items: center; gap: 3px; padding: 7px 0 6px; border: 1px solid transparent; border-radius: 2px; background: none; color: #878a7b; font: 11px/1.2 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif; cursor: pointer; transition: color .15s, background-color .15s, border-color .15s; } .ds-rail-btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; } .ds-rail-btn:hover { color: #dcdfd2; background: #1c1b13; } .ds-rail-btn[aria-current=\"page\"] { color: #dcdfd2; background: #2a0d1f; border-color: #e0218a; } .ds-rail-btn[aria-pressed=\"true\"] { color: #dcdfd2; background: #1c1b13; border-color: #878a7b; } .ds-rail-btn:focus-visible { outline: 2px solid #ff8cc9; outline-offset: 1px; }"
+    },
+    {
+      "name": "Search Field",
+      "kind": "input",
+      "refersTo": "search-field",
+      "description": "Search on water with a leading icon and a keycap. The frame shows focus.",
+      "html": "<label class=\"ds-search\"><svg viewBox=\"0 0 20 20\" aria-hidden=\"true\"><circle cx=\"9\" cy=\"9\" r=\"5.2\"/><path d=\"m13 13 4 4\"/></svg><input type=\"search\" placeholder=\"Search name, tag, address or resource\" aria-label=\"Search servers\"><kbd>/</kbd></label>",
+      "css": ".ds-search { display: flex; align-items: center; gap: 8px; width: 380px; height: 32px; padding: 0 8px; background: #0c121a; border: 1px solid #1a2531; border-radius: 2px; color: #878a7b; } .ds-search svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; } .ds-search:focus-within { border-color: #ff8cc9; color: #dcdfd2; } .ds-search input { flex: 1; min-width: 0; height: 100%; background: none; border: 0; outline: none; color: #dcdfd2; font: 13px/1.45 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif; } .ds-search input::placeholder { color: #878a7b; } .ds-search kbd { font: 11px/1 'Cascadia Mono', Consolas, monospace; padding: 2px 5px; border: 1px solid #2c2b1f; border-radius: 2px; color: #a3a696; background: #14140e; }"
+    },
+    {
+      "name": "Text Field",
+      "kind": "input",
+      "refersTo": "text-field",
+      "description": "An address field: mono on water, land-rule border, magenta-ink border on focus.",
+      "html": "<input class=\"ds-field\" type=\"text\" placeholder=\"https://example.com/servers.json or host:30110\" aria-label=\"Master list address\">",
+      "css": ".ds-field { width: 380px; height: 34px; padding: 0 9px; background: #070b10; border: 1px solid #2c2b1f; border-radius: 2px; color: #dcdfd2; caret-color: #ff8cc9; font: 13px/1 'Cascadia Mono', 'Cascadia Code', Consolas, monospace; } .ds-field::placeholder { color: #878a7b; } .ds-field:focus-visible { border-color: #ff8cc9; outline: 2px solid #ff8cc9; outline-offset: 0; }"
+    },
+    {
+      "name": "Checkbox",
+      "kind": "input",
+      "refersTo": "search-field",
+      "description": "A filter toggle: 14px box, magenta when checked.",
+      "html": "<label class=\"ds-check\"><input type=\"checkbox\" checked><span>Hide empty</span></label>",
+      "css": ".ds-check { display: inline-flex; align-items: center; gap: 6px; color: #a3a696; font: 13px/1.45 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif; cursor: pointer; } .ds-check:hover { color: #dcdfd2; } .ds-check input { appearance: none; width: 14px; height: 14px; margin: 0; border: 1px solid #878a7b; border-radius: 2px; background: #070b10; display: grid; place-items: center; cursor: pointer; } .ds-check input:checked { background: #e0218a; border-color: #e0218a; } .ds-check input:checked::after { content: \"\"; width: 7px; height: 4px; border: solid #14030c; border-width: 0 0 2px 2px; transform: translateY(-1px) rotate(-45deg); } .ds-check input:focus-visible { outline: 2px solid #ff8cc9; outline-offset: 1px; }"
+    },
+    {
+      "name": "Sounding and Depth Key",
+      "kind": "custom",
+      "refersTo": "sounding-shallow",
+      "description": "The signature: ping as an italic figure on its depth tint. Shown here as the list foot's key with its thresholds, and the two states without a figure.",
+      "html": "<div class=\"ds-key\"><span class=\"ds-key-term\">Ping, ms</span><span class=\"ds-key-steps\"><span class=\"ds-d1\">&lt;30</span><span class=\"ds-d2\">&lt;60</span><span class=\"ds-d3\">&lt;100</span><span class=\"ds-d4\">&lt;150</span><span class=\"ds-d5\">&lt;250</span><span class=\"ds-d6\">250+</span></span><span class=\"ds-sounding ds-sounding-wait\" title=\"Measuring\">·</span><span class=\"ds-sounding ds-sounding-none\" title=\"No answer\">–</span></div>",
+      "css": ".ds-key { display: flex; align-items: center; gap: 8px; color: #878a7b; font: 12px/1.45 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif; font-variant-numeric: tabular-nums; } .ds-key-steps { display: flex; } .ds-key-steps span { display: grid; place-items: center; width: 34px; height: 16px; font: italic 600 11px/1 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif; } .ds-d1 { background: #a4d3e8; color: #06131b; } .ds-d2 { background: #74b4d3; color: #06131b; } .ds-d3 { background: #4c91b7; color: #04101a; } .ds-d4 { background: #2f6d95; color: #f1f6f8; } .ds-d5 { background: #1f4e72; color: #e6eef2; } .ds-d6 { background: #163852; color: #d6e2e8; } .ds-sounding { display: inline-grid; place-items: center; min-width: 50px; height: 24px; padding: 0 6px; border-radius: 2px; font: italic 600 13px/1 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif; color: #878a7b; } .ds-sounding-wait { border: 1px solid #1a2531; } .ds-sounding-none { border: 1px dashed #1a2531; font-weight: 400; }"
+    },
+    {
+      "name": "Resource Chips",
+      "kind": "chip",
+      "refersTo": "chip",
+      "description": "Resource names in mono, in a hairline box. Read, not pressed.",
+      "html": "<ul class=\"ds-chips\"><li>chat</li><li>welcome</li><li>hello</li></ul>",
+      "css": ".ds-chips { display: flex; flex-wrap: wrap; gap: 5px; margin: 0; padding: 0; list-style: none; } .ds-chips li { padding: 2px 7px; border: 1px solid #2c2b1f; border-radius: 2px; font: 12px/1.5 'Cascadia Mono', 'Cascadia Code', Consolas, monospace; color: #a3a696; }"
+    },
+    {
+      "name": "Status Bar",
+      "kind": "custom",
+      "refersTo": "kbd",
+      "description": "28px of land along the bottom: the lamp, the connection state, and key hints as keycaps.",
+      "html": "<footer class=\"ds-status\"><span class=\"ds-lamp\" aria-hidden=\"true\"></span><span>Not connected</span><span class=\"ds-status-gap\"></span><span class=\"ds-status-key\"><kbd>F8</kbd> Console</span></footer>",
+      "css": ".ds-status { display: flex; align-items: center; gap: 9px; width: 420px; height: 28px; padding: 0 12px; background: #14140e; border-top: 1px solid #2c2b1f; font: 12px/1.45 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif; color: #a3a696; } .ds-lamp { width: 8px; height: 8px; border-radius: 50%; border: 1px solid #878a7b; flex: none; } .ds-status-gap { flex: 1; } .ds-status-key { color: #878a7b; white-space: nowrap; } .ds-status kbd { font: 11px/1 'Cascadia Mono', Consolas, monospace; padding: 2px 5px; border: 1px solid #2c2b1f; border-radius: 2px; color: #a3a696; background: #14140e; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Night Chart",
+    "overview": "SixM is drawn in the night palette of a ship's chart display. The ground is near-black water with a blue cast; the chrome around it (rail, detail panel, status bar) is dark land khaki. Text is a pale, slightly green-grey ink. A fixed six-step ramp of depth blues is the only blue scale, and it carries one meaning: shallow is close, deep is far. Chart magenta, the first stop of the logo's own gradient, is the overprint: it marks what is selected, what has focus, and the one primary action. Coral and orange are lights, lit only for live states and faults.\n\nThe system is dense and flat. It is built for a 940px-minimum desktop window that is operated, not read: 13px text, 48px rows, 32px controls, hairline rules instead of cards, square corners eased by 2px. Typefaces are the system's own by the owner's decision; no web font is loaded. Character comes from how type is set: upright for names and for the product's own words, italic for what a server reports about itself right now, tabular figures everywhere. The same world is used more lightly on the public server-list page, at a reading scale.",
+    "keyCharacteristics": [
+      "Two grounds, water and land, each with its own raised step and its own rule colour.",
+      "One blue ramp with one meaning; no other blues.",
+      "Magenta as overprint on dark, never as a wash across a surface.",
+      "Italic for live reported values, upright for everything else.",
+      "Hairline rules, 2px corners, one shadow in the whole system.",
+      "System fonts only, tabular figures throughout."
+    ],
+    "rules": [
+      { "name": "The Only Blues Rule", "body": "The depth ramp is the only blue scale. No blue is introduced outside it; a new blue need is met by a step of the ramp. The water neutrals are near-black with a blue cast, not blues.", "section": "colors" },
+      { "name": "The Overprint Rule", "body": "Chart Magenta appears as an edge, a small fill, or text, never as a surface. Its fills are the primary action, a checked box and the connected lamp; everything else magenta is a 1px line or Magenta Ink.", "section": "colors" },
+      { "name": "The Lights Rule", "body": "Coral and orange are lit only by state: connecting, warning, error, full, disconnect. They are never decoration and never navigation.", "section": "colors" },
+      { "name": "The Matching Rule", "body": "A hairline takes the rule colour of the ground it is drawn on: Water Rule on water, Land Rule on land.", "section": "colors" },
+      { "name": "The Soundings Rule", "body": "Italic is for what a server reports about itself right now: tags, player counts, ping, who is on, its variables. Names of things and the product's own words are upright. This is how a chart sets soundings and the names of water.", "section": "typography" },
+      { "name": "The Tabular Rule", "body": "Figures are tabular everywhere (`font-variant-numeric: tabular-nums` on the root), so counts and pings hold their columns while they change.", "section": "typography" },
+      { "name": "The Label Rule", "body": "Uppercase with 0.04em tracking is for 11px labels of a column, a term or a block, and nothing larger.", "section": "typography" },
+      { "name": "The One Overlay Rule", "body": "Only a surface that slides over another casts a shadow, and the cast is black, never coloured. Nothing glows.", "section": "elevation" }
+    ],
+    "dos": [
+      "Do put content on Water and chrome on Land, and draw each hairline in its own ground's rule colour.",
+      "Do take every blue from the depth ramp, and keep its meaning: paler is closer.",
+      "Do set what a server reports about itself in italic, and names and the product's own words upright.",
+      "Do keep figures tabular and right-align columns of them.",
+      "Do use the 2px corner on controls and no radius on structural boxes.",
+      "Do show focus with the 2px Magenta Ink outline, or on the frame of a composite field.",
+      "Do pair Magenta Wash with a 1px Chart Magenta edge whenever something is selected.",
+      "Do use a dashed hairline for absent or unanswered.",
+      "Do respect reduced motion: every animation and transition is removed."
+    ],
+    "donts": [
+      "Don't introduce a blue outside the depth ramp.",
+      "Don't use Chart Magenta as a surface or for decoration; it marks selection, focus, the primary action and the connected state.",
+      "Don't light coral or orange for anything that is not a live state or a fault.",
+      "Don't add glow, coloured shadows or lifted cards. The console's black cast is the only shadow.",
+      "Don't fill surfaces with gradients. The logo mark and the scale bar's ticks are the only gradients.",
+      "Don't load a web font. System fonts only, by the owner's decision.",
+      "Don't use uppercase above 11px, or italic for the product's own words.",
+      "Don't round corners beyond 2px; the status lamp is the only circle."
+    ]
+  }
+}

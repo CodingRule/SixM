@@ -1,13 +1,13 @@
 # Embedding the client
 
-SixM does not hook the game. A program that does (a script hook plugin, a trainer, a mod loader) can carry the SixM
-client inside it through a small C interface. That program is the *host*. It owns the game side: reading the local
-player, drawing the others, calling natives. The library owns the connection, the other players' states and the
-client-side Lua.
+SixM's client is a library. A program that runs inside the game, the *host*, carries it through a small C
+interface. The host owns the game side: reading the local player, drawing the others, calling natives. The library
+owns the connection, the other players' states and the client-side Lua.
 
 > [!IMPORTANT]
-> The library is tested end to end from Rust and from C against a real server. It has not been run inside the game.
-> See [game-integration.md](game-integration.md).
+> The library is tested end to end from Rust and from C against a real server. **No host exists yet**: SixM's own
+> in-game host has not been started, and SixM does not run as a plugin of other projects' hooks. See
+> [game-integration.md](game-integration.md).
 
 ## What you get
 
@@ -23,16 +23,16 @@ The client never works on its own. You call `sixm_client_pump` once per frame, a
 call, on your thread: network, timers, scripts, and every callback. Nothing waits for the network, so a pump with
 nothing to do returns at once.
 
-That is why natives work. Scripts run inside the pump, so when you pump from the game's script thread, a script's
-native call arrives in your `native_invoke` callback on the one thread where natives may be called.
+That is why natives work. Scripts run inside the pump, so when you pump from the thread natives may be called
+from, a script's native call arrives in your `native_invoke` callback on that thread.
 
 ```c
 #include <sixm.h>
 
-static int invoke(void* user, uint64_t hash, const char* name,
-                  const uint64_t* args, uint32_t argc, uint64_t* ret, uint32_t retc) {
-    /* Call the native your hook knows as `name` (or as `hash`) with `args`,
-       copy what it returned into `ret`, return SIXM_OK. */
+static int invoke(void* user, uint64_t id, const uint64_t* args, uint32_t argc,
+                  uint64_t* ret, uint32_t retc) {
+    /* Look `id` up in what your host knows. Refuse what you do not know.
+       Call it with `args`, copy what it returned into `ret`, return SIXM_OK. */
 }
 
 void start(void) {
@@ -41,11 +41,12 @@ void start(void) {
     options.host = "127.0.0.1";
     options.name = "Player";
     options.run_scripts = 1;
+    options.allow_natives = 1;            /* only for servers the player trusts */
     callbacks.native_invoke = invoke;
     client = sixm_client_create(&options, &callbacks);   /* returns at once */
 }
 
-void every_frame(void) {   /* on the game's script thread */
+void every_frame(void) {
     if (sixm_client_status(client) == SIXM_STATUS_CONNECTED) {
         sixm_entity_state me = read_local_player();
         sixm_client_set_state(client, &me);
@@ -57,8 +58,6 @@ void every_frame(void) {   /* on the game's script thread */
     /* draw the ones with .streamed == 1 */
 }
 ```
-
-A complete host is in [`integrations/scripthook-vi/sixm_plugin.c`](../integrations/scripthook-vi/sixm_plugin.c).
 
 ## The functions
 
@@ -87,15 +86,15 @@ All optional, all called inside `sixm_client_pump`.
 | `log(user, line)` | A script printed something, or a script error nobody caught |
 | `player_joined(user, id, name)`, `player_left(user, id, name, reason)` | Someone joined or left the server |
 | `disconnected(user, reason)` | The connection ended |
-| `native_exists(user, hash, name)` | A script asks whether your game build has a native |
-| `native_invoke(user, hash, name, args, argc, ret, retc)` | A script calls a native |
+| `native_exists(user, id)` | A script asks whether your game build has a native |
+| `native_invoke(user, id, args, argc, ret, retc)` | A script calls a native |
 
 Leave `native_invoke` null and the client behaves like the headless one: scripts that call natives get an error.
 
-In `native_invoke`, `name` is the native's name in SixM's table and `hash` its id there (the ScriptHook VI NativeDB
-id). Use whichever your hook binds natives by. The arguments arrive as 8-byte cells, already packed; the layouts are
-in [natives.md](natives.md#for-hosts-how-arguments-reach-the-game) and in the header. Return anything other than
-`SIXM_OK` and the script's call fails with an error instead of continuing with garbage.
+SixM has no table of natives. `id` is the number the script passed, unchanged; what it means is between your host
+and the scripts written for it. The arguments arrive as 8-byte cells, packed according to the signature the script
+wrote; the layouts are in [natives.md](natives.md#for-hosts-how-arguments-reach-the-game) and in the header.
+Return anything other than `SIXM_OK` and the script's call fails with an error instead of continuing with garbage.
 
 ## Rules
 
@@ -105,10 +104,10 @@ in [natives.md](natives.md#for-hosts-how-arguments-reach-the-game) and in the he
 - **Strings** are NUL-terminated UTF-8. A string handed to a callback is valid only during that callback.
 - **Struct sizes.** Set `struct_size` in `sixm_options` and `sixm_callbacks`. `sixm_client_create` returns null if
   either is smaller than the library expects.
-- **`allow_raw_natives`** lets the server's scripts call natives by raw id with their own signature. Leave it `0`
-  unless you trust every server the player joins: a wrong signature crashes the game.
-- SixM refuses `NETWORK` natives before your callback is ever called. Do not add a way around that, and keep a
-  modified game away from the game's own online services.
+- **`allow_natives`** lets the server's scripts call natives. A script writes its own signatures and a wrong one
+  can crash the game. Leave it `0` unless the player chose to trust the server.
+- **Your callback is the last word.** SixM cannot tell what an id does. Refuse ids you do not know, and refuse
+  anything that reaches the game's own online services. Keep a modified game offline.
 
 ## Checking your build
 
@@ -132,7 +131,13 @@ LD_LIBRARY_PATH=target/debug ./smoke
 It prints `ok` and exits with 0. The MSVC commands are the ones this was checked with, as C and as C++; the Linux
 ones have not been run.
 
+## Changes in 0.4
+
+The interface is now ABI 2. `native_exists` and `native_invoke` lost their `name` argument, because SixM no longer
+has names for natives, and `allow_raw_natives` became `allow_natives`.
+
 ## From Rust
 
 Rust programs skip the C layer: depend on `sixm-client`, implement `GameBridge`, and call
-`Client::connect_with_game`. The C library is a thin wrapper around exactly that.
+`Client::connect_with_game`. The C library is a thin wrapper around exactly that. The launcher uses the same
+crate, with no bridge.

@@ -8,3 +8,6 @@
 # Third-party checkouts kept locally for reference; not part of SixM
 /third_party/
 /cache/
+
+# Local editor and preview settings
+/.claude/

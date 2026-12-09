@@ -45,3 +45,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Test
         run: cargo test --workspace --locked
+
+  launcher:
+    name: Launcher builds (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher/src-tauri
+      # The launcher's logic is tested with the workspace; this checks that the window's shell still builds.
+      - name: Clippy
+        run: cargo clippy --locked --manifest-path launcher/src-tauri/Cargo.toml -- -D warnings

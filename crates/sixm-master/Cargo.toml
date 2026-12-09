@@ -1,0 +1,21 @@
+[package]
+name = "sixm-master"
+description = "SixM master list: servers announce themselves to it, launchers read the list from it."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "signal"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+# Outgoing HTTP: a server announcing itself, the master checking it, a launcher reading the list.
+reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
+
+[dev-dependencies]
+sixm-server = { path = "../sixm-server" }

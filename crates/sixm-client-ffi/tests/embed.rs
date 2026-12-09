@@ -13,13 +13,14 @@ use sixm_server::app::{App, AppOptions};
 use sixm_server::logger::Logger;
 
 const CLIENT_LUA: &str = r#"
+-- 0x10 and 0x11 are ids the test's host understands; SixM gives them no meaning.
 RegisterNetEvent('bridge:go')
 AddEventHandler('bridge:go', function()
-  print('attached', IsGameAttached(), DoesNativeExist('PLAYER_PED_ID'))
-  local ped = Natives.PLAYER_PED_ID()
-  local pos = Natives.GET_ENTITY_COORDS(ped, true)
+  print('attached', IsGameAttached(), DoesNativeExist(0x10))
+  local ped = InvokeNative(0x10, { returns = 'entity' })
+  local pos = InvokeNative(0x11, { args = { 'entity', 'bool' }, returns = 'vector3' }, ped, true)
   print('coords', pos.x, pos.y, pos.z)
-  print('denied', pcall(InvokeNative, 'GET_ENTITY_HEALTH', ped))
+  print('denied', pcall(InvokeNative, 0x12, { args = { 'entity' }, returns = 'int32' }, ped))
   TriggerServerEvent('bridge:report', pos.x)
 end)
 RegisterNetEvent('bridge:echo')
@@ -122,7 +123,7 @@ struct Host {
     joined: RefCell<Vec<(u16, String)>>,
     left: RefCell<Vec<(u16, String)>>,
     disconnected: RefCell<Vec<String>>,
-    natives: RefCell<Vec<(String, Vec<u64>)>>,
+    natives: RefCell<Vec<(u64, Vec<u64>)>>,
 }
 
 unsafe fn text(pointer: *const c_char) -> String {
@@ -159,30 +160,28 @@ unsafe extern "C" fn on_disconnected(user: *mut c_void, reason: *const c_char) {
         .push(text(reason));
 }
 
-unsafe extern "C" fn native_exists(_user: *mut c_void, _hash: u64, name: *const c_char) -> c_int {
-    c_int::from(!name.is_null())
+unsafe extern "C" fn native_exists(_user: *mut c_void, id: u64) -> c_int {
+    c_int::from(id == 0x10 || id == 0x11)
 }
 
 unsafe extern "C" fn native_invoke(
     user: *mut c_void,
-    _hash: u64,
-    name: *const c_char,
+    id: u64,
     args: *const u64,
     argc: u32,
     ret: *mut u64,
     retc: u32,
 ) -> c_int {
-    let name = text(name);
     let args = std::slice::from_raw_parts(args, argc as usize).to_vec();
     let ret = std::slice::from_raw_parts_mut(ret, retc as usize);
     (*(user as *const Host))
         .natives
         .borrow_mut()
-        .push((name.clone(), args));
+        .push((id, args));
     let f = |value: f32| u64::from(value.to_bits());
-    match name.as_str() {
-        "PLAYER_PED_ID" => ret.copy_from_slice(&[0xAAAA, 0xBBBB]),
-        "GET_ENTITY_COORDS" => ret.copy_from_slice(&[f(12.5) | f(-3.0) << 32, f(40.0)]),
+    match id {
+        0x10 => ret.copy_from_slice(&[0xAAAA, 0xBBBB]),
+        0x11 => ret.copy_from_slice(&[f(12.5) | f(-3.0) << 32, f(40.0)]),
         _ => return -7,
     }
     SIXM_OK
@@ -216,7 +215,7 @@ impl Embedded {
             port,
             secure: 0,
             run_scripts: 1,
-            allow_raw_natives: 0,
+            allow_natives: u8::from(with_game),
             reserved: [0; 3],
             host: address.as_ptr(),
             name: name.as_ptr(),
@@ -310,7 +309,7 @@ fn scripts_call_natives_through_the_host() {
             .any(|l| l == "[bridge] coords\t12.5\t-3.0\t40.0"),
         "{lines:?}"
     );
-    // The host refused GET_ENTITY_HEALTH with code -7; the script sees an error, not a crash.
+    // The host refused id 0x12 with code -7; the script sees an error, not a crash.
     assert!(
         lines
             .iter()
@@ -318,11 +317,9 @@ fn scripts_call_natives_through_the_host() {
         "{lines:?}"
     );
     let natives = host.natives.borrow();
-    assert_eq!(natives[0], ("PLAYER_PED_ID".to_string(), vec![]));
-    assert_eq!(
-        natives[1],
-        ("GET_ENTITY_COORDS".to_string(), vec![0xAAAA, 0xBBBB, 1])
-    );
+    assert_eq!(natives[0], (0x10, vec![]));
+    assert_eq!(natives[1], (0x11, vec![0xAAAA, 0xBBBB, 1]));
+    assert_eq!(natives[2], (0x12, vec![0xAAAA, 0xBBBB]));
 }
 
 #[test]

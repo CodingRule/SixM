@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost">
+  <title>SixM</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <svg width="0" height="0" class="defs" aria-hidden="true" focusable="false">
+    <defs>
+      <linearGradient id="mark" gradientUnits="userSpaceOnUse" x1="16" y1="8" x2="112" y2="120">
+        <stop offset="0" stop-color="#e0218a"/><stop offset=".55" stop-color="#ff5a4d"/><stop offset="1" stop-color="#ff9a1f"/>
+      </linearGradient>
+      <symbol id="i-logo" viewBox="0 0 128 128">
+        <path d="M64 10 111 37v54L64 118 17 91V37z" fill="none" stroke="url(#mark)" stroke-width="8" stroke-linejoin="round"/>
+        <path d="M80 35C59 40 46 56 46 77" fill="none" stroke="url(#mark)" stroke-width="11" stroke-linecap="round"/>
+        <circle cx="64" cy="77" r="18" fill="none" stroke="url(#mark)" stroke-width="11"/>
+        <g fill="url(#mark)"><circle cx="64" cy="10" r="8"/><circle cx="111" cy="91" r="8"/><circle cx="17" cy="91" r="8"/></g>
+      </symbol>
+      <symbol id="i-servers" viewBox="0 0 20 20"><path d="M3 5h14M3 10h14M3 15h14" /><circle cx="5.5" cy="5" r=".6"/><circle cx="5.5" cy="10" r=".6"/><circle cx="5.5" cy="15" r=".6"/></symbol>
+      <symbol id="i-star" viewBox="0 0 20 20"><path d="m10 2.8 2.2 4.6 5 .7-3.6 3.5.9 5-4.5-2.4-4.5 2.4.9-5L2.8 8.1l5-.7z"/></symbol>
+      <symbol id="i-clock" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M10 6v4.3l2.8 1.7"/></symbol>
+      <symbol id="i-gear" viewBox="0 0 20 20"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.5v2.2M10 15.3v2.2M2.5 10h2.2M15.3 10h2.2M4.7 4.7l1.6 1.6M13.7 13.7l1.6 1.6M15.3 4.7l-1.6 1.6M6.3 13.7l-1.6 1.6"/></symbol>
+      <symbol id="i-console" viewBox="0 0 20 20"><rect x="2.5" y="4" width="15" height="12" rx="1"/><path d="m5.8 8 2.4 2-2.4 2M10.5 12.3h3.5"/></symbol>
+      <symbol id="i-refresh" viewBox="0 0 20 20"><path d="M16 10a6 6 0 1 1-1.8-4.3"/><path d="M16.4 3.2v3.4H13"/></symbol>
+      <symbol id="i-search" viewBox="0 0 20 20"><circle cx="9" cy="9" r="5.2"/><path d="m13 13 4 4"/></symbol>
+      <symbol id="i-lock" viewBox="0 0 20 20"><rect x="4.5" y="9" width="11" height="7.5" rx="1"/><path d="M7 9V6.8a3 3 0 0 1 6 0V9"/></symbol>
+      <symbol id="i-close" viewBox="0 0 20 20"><path d="m5 5 10 10M15 5 5 15"/></symbol>
+    </defs>
+  </svg>
+
+  <div class="app" id="app">
+    <nav class="rail" aria-label="Sections">
+      <div class="rail-mark" title="SixM"><svg aria-hidden="true"><use href="#i-logo"/></svg></div>
+      <button class="rail-btn" data-view="servers" aria-current="page" title="Servers"><svg aria-hidden="true"><use href="#i-servers"/></svg><span>Servers</span></button>
+      <button class="rail-btn" data-view="favorites" title="Favourites"><svg aria-hidden="true"><use href="#i-star"/></svg><span>Favourites</span></button>
+      <button class="rail-btn" data-view="recent" title="Recent"><svg aria-hidden="true"><use href="#i-clock"/></svg><span>Recent</span></button>
+      <div class="rail-gap"></div>
+      <button class="rail-btn" id="console-toggle" aria-pressed="false" title="Console (F8)"><svg aria-hidden="true"><use href="#i-console"/></svg><span>Console</span></button>
+      <button class="rail-btn" data-view="settings" title="Settings"><svg aria-hidden="true"><use href="#i-gear"/></svg><span>Settings</span></button>
+    </nav>
+
+    <main class="stage">
+      <section class="browser" id="view-browser" aria-labelledby="browser-title">
+        <header class="toolbar">
+          <h1 id="browser-title">Servers</h1>
+          <label class="search">
+            <svg aria-hidden="true"><use href="#i-search"/></svg>
+            <span class="sr">Search servers</span>
+            <input id="search" type="search" placeholder="Search name, tag, address or resource" autocomplete="off" spellcheck="false">
+            <kbd>/</kbd>
+          </label>
+          <label class="check" title="Hide empty servers"><input type="checkbox" id="hide-empty"><span>Hide empty</span></label>
+          <label class="check" title="Hide full servers"><input type="checkbox" id="hide-full"><span>Hide full</span></label>
+          <button class="btn" id="refresh" title="Refresh (F5)"><svg aria-hidden="true"><use href="#i-refresh"/></svg><span>Refresh</span></button>
+        </header>
+
+        <p class="notice" id="preview-notice" hidden>This is the launcher's page opened in a browser. It cannot reach servers from here; open the SixM launcher itself.</p>
+        <ul class="errors" id="list-errors" hidden></ul>
+
+        <div class="table-wrap" id="table-wrap">
+          <table class="servers" id="servers" aria-describedby="list-count">
+            <thead>
+              <tr>
+                <th class="c-fav"><span class="sr">Favourite</span></th>
+                <th class="c-name" aria-sort="none"><button data-sort="name">Server</button></th>
+                <th class="c-players" aria-sort="descending"><button data-sort="players">Players</button></th>
+                <th class="c-ping" aria-sort="none"><button data-sort="ping" title="Round trip in milliseconds. Shallow water is close.">Ping</button></th>
+              </tr>
+            </thead>
+            <tbody id="rows"></tbody>
+          </table>
+          <div class="empty" id="empty" hidden></div>
+        </div>
+        <footer class="list-foot">
+          <span id="list-count" aria-live="polite"></span>
+          <dl class="key" title="A server's ping is shown on a tint: the paler, the closer.">
+            <dt>Ping, ms</dt>
+            <dd><span class="d1">&lt;30</span><span class="d2">&lt;60</span><span class="d3">&lt;100</span><span class="d4">&lt;150</span><span class="d5">&lt;250</span><span class="d6">250+</span></dd>
+          </dl>
+        </footer>
+      </section>
+
+      <aside class="detail" id="detail" aria-label="Selected server"></aside>
+
+      <section class="settings" id="view-settings" hidden aria-labelledby="settings-title">
+        <header class="toolbar"><h1 id="settings-title">Settings</h1></header>
+        <form class="settings-body" id="settings-form" autocomplete="off">
+          <div class="field">
+            <label for="player-name">Player name</label>
+            <input id="player-name" type="text" maxlength="32" spellcheck="false">
+            <p class="hint">Other players see this. It is used the next time you join a server.</p>
+          </div>
+
+          <div class="field">
+            <label for="master-new">Master lists</label>
+            <p class="hint">A master list is an address the launcher reads server addresses from. Each server on it is then asked directly for its name, players and ping.</p>
+            <ul class="masters" id="masters"></ul>
+            <div class="row">
+              <input id="master-new" type="text" placeholder="https://example.com/servers.json or host:30110" spellcheck="false">
+              <button type="button" class="btn" id="master-add">Add</button>
+            </div>
+            <p class="field-error" id="master-error" role="alert" hidden></p>
+          </div>
+
+          <div class="field">
+            <span class="label">History</span>
+            <p class="hint" id="history-hint"></p>
+            <div><button type="button" class="btn" id="clear-history">Clear history</button></div>
+          </div>
+
+          <div class="actions">
+            <button type="submit" class="btn primary" id="save-settings">Save</button>
+            <span class="saved" id="saved" role="status"></span>
+          </div>
+
+          <div class="about">
+            <h2>About this launcher</h2>
+            <p>SixM <span id="version"></span>. The launcher joins servers with SixM's own client and runs the scripts a server sends. <strong>No game is attached to it yet</strong>, so a connection shows you the server's players and script output, not a game window.</p>
+          </div>
+        </form>
+      </section>
+
+      <section class="console" id="console" hidden aria-label="Console">
+        <header class="console-head">
+          <h2>Console</h2>
+          <span class="console-hint">Type <kbd>help</kbd> for commands. Anything else is sent to the server you are connected to.</span>
+          <button class="icon-btn" id="console-close" title="Close (Esc)"><svg aria-hidden="true"><use href="#i-close"/></svg><span class="sr">Close console</span></button>
+        </header>
+        <div class="log" id="log" role="log" aria-live="polite" tabindex="0"></div>
+        <form class="prompt" id="prompt">
+          <label for="command" class="prompt-mark" aria-hidden="true">&gt;</label>
+          <input id="command" type="text" aria-label="Command" placeholder="connect 127.0.0.1:30120" autocomplete="off" autocapitalize="off" spellcheck="false">
+        </form>
+      </section>
+    </main>
+
+    <footer class="status" id="status">
+      <span class="lamp" id="lamp" data-status="idle" aria-hidden="true"></span>
+      <span class="status-text" id="status-text" role="status">Not connected</span>
+      <span class="status-gap"></span>
+      <button class="link" id="status-disconnect" hidden>Disconnect</button>
+      <span class="status-key"><kbd>F8</kbd> Console</span>
+    </footer>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

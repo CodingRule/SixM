@@ -70,21 +70,26 @@ server's resources in its own Lua runtimes, and can simulate movement. It exists
 both halves of a resource be developed without a game. The connection logic is a library, so a future in-game
 client can reuse it.
 
-**Native table** (`crates/sixm-natives`). What SixM knows about the game's natives without the game: names,
-parameter and return types, and how sure the source is of each name, plus a catalog of model keys. It packs script
-values into the 8-byte cells a native takes and unpacks what comes back. It calls nothing. The table and the
-catalog are data compiled into the crate, adapted from the ScriptHook VI NativeDB (CC BY 4.0); `sixm-nativedb`
-regenerates them. See [natives.md](natives.md).
-
-**Game bridge** (`crates/sixm-client/src/game.rs`). The functions client scripts call natives with. This is where
-SixM decides what a script may call: the native must be in the table, its namespace must not be denied (`NETWORK`
-always is), and every argument must match its type. The call itself is made by a `GameBridge`, which the program
-hooked into the game provides. The headless client has none, so its scripts get an error.
+**Native calls** (`crates/sixm-natives`, `crates/sixm-client/src/game.rs`). A client script names a game native by
+its id and writes the signature itself. `sixm-natives` checks the script's values against that signature, packs
+them into the 8-byte cells a native takes, and unpacks what comes back. It calls nothing, and it holds no table of
+natives. The call itself is made by a `GameBridge`, which the program inside the game provides. The headless
+client and the launcher have none, so their scripts get an error. See [natives.md](natives.md).
 
 **C interface** (`crates/sixm-client-ffi`, `include/sixm.h`). The client as `sixm.dll` / `libsixm.so`. The host
 calls `sixm_client_pump` once per frame; that call polls the network and runs timers and scripts without waiting,
 on the host's thread. So scripts run on the thread the host pumps from, which lets a host that pumps from the
 game's script thread serve native calls directly. See [embedding.md](embedding.md).
+
+**Server lists** (`crates/sixm-master`). The code that reads any master list, and `sixm-master`, a list as a
+program: servers announce themselves to it and it connects back to check each one before listing it. A server
+with `sv_master` set announces once a minute. See [server-list.md](server-list.md).
+
+**Launcher** (`crates/sixm-launcher-core`, `launcher/`). A desktop app. The core crate is the launcher without its
+window: settings, the server browser, the console's commands, and one session, which is a `sixm-client` on its own
+thread. `launcher/src-tauri` is a thin Tauri shell that passes the window's requests to the core and its events
+back; `launcher/ui` is the window, plain HTML, CSS and JavaScript. The shell is kept out of the workspace because it
+needs a system web view to build. See [launcher.md](launcher.md).
 
 **Shared protocol** (`crates/sixm-protocol`). `src/lib.rs` defines the message types and binary layouts used by
 both sides. See [protocol.md](protocol.md).
@@ -111,7 +116,8 @@ inside `sixm_client_pump`. Name lookups for the connection use tokio's blocking 
 | Networking | WebSocket over TCP (`tokio-tungstenite`), HTTP/1 with `hyper` on the same port |
 | Scripting | Lua 5.4 through `mlua`, built from the vendored Lua sources |
 | Database | SQLite through `rusqlite`, built from the bundled SQLite sources (Cargo feature `sqlite`, on by default) |
-| Native data | Table of natives and model keys compiled in, adapted from the ScriptHook VI NativeDB (CC BY 4.0) |
+| Launcher | Tauri 2; the window is static HTML, CSS and JavaScript with no framework |
+| Outgoing HTTP | `reqwest`, for announcing to and reading server lists |
 | Embedding | C ABI (`include/sixm.h`), a `cdylib` built from `crates/sixm-client-ffi` |
 | Packaging | Source, or native executables for Windows x64 and Linux x64 attached to each release |
 
@@ -127,11 +133,7 @@ crates/sixm-lua/src/
   bootstrap.lua               scheduler, events, commands, exports, vector3
   json.rs                     Lua <-> JSON conversion
 crates/sixm-natives/src/
-  lib.rs                      native table, types, argument packing, name hash
-  import.rs                   reads a ScriptHook VI NativeDB file
-  models.rs                   model names and 64-bit keys
-  bin/sixm-nativedb.rs        inspect the table, regenerate it
-crates/sixm-natives/data/     the table and the catalog (CC BY 4.0, see NOTICE.md there)
+  lib.rs                      value types, argument packing, signatures, the name hash
 crates/sixm-server/src/
   core.rs                     networking, players, state sync, HTTP endpoints
   config.rs                   server.cfg parser
@@ -149,13 +151,28 @@ crates/sixm-client/src/
 crates/sixm-client-ffi/src/
   lib.rs                      the C interface
 include/sixm.h                its header
-integrations/scripthook-vi/   a host: plugin source for ScriptHook VI
+crates/sixm-master/src/
+  lib.rs                      list protocol types, address parsing
+  client.rs                   announcing, reading a list, looking at one server
+  registry.rs                 what is listed, limits, expiry
+  server.rs, main.rs          the sixm-master program
+crates/sixm-launcher-core/src/
+  settings.rs                 name, master lists, favourites, history
+  browser.rs                  the server list and one server's details
+  console.rs                  what a console line means
+  session.rs                  one connection, on its own thread
+  launcher.rs                 the four behind one handle
+launcher/src-tauri/           the Tauri shell (not in the workspace)
+launcher/ui/                  the window
+servers/, site/               the community server list and its page
 ```
 
 Tests are unit tests inside those files plus integration tests in each crate's `tests` folder.
-`cargo test --workspace` runs 171 of them. The ones for the game-facing parts use stand-ins for the game: a fake
+`cargo test --workspace` runs 188 of them. The ones for the game-facing parts use stand-ins for the game: a fake
 `GameBridge` in `crates/sixm-client/tests/game.rs`, and C callbacks driven against a real server in
-`crates/sixm-client-ffi/tests/embed.rs`. `crates/sixm-client-ffi/tests/smoke.c` checks the header from C and is
+`crates/sixm-client-ffi/tests/embed.rs`. The launcher's logic and the master list are tested against real servers
+on the test machine (`crates/sixm-launcher-core/tests`, `crates/sixm-master/tests`); the launcher's window is not
+part of the automated tests. `crates/sixm-client-ffi/tests/smoke.c` checks the header from C and is
 compiled by hand ([embedding.md](embedding.md#checking-your-build)).
 
 ## Releases
@@ -163,11 +180,12 @@ compiled by hand ([embedding.md](embedding.md#checking-your-build)).
 Pushing a tag that starts with `v` runs `.github/workflows/release.yml`. It runs the tests, builds `sixm-server`
 and `sixm-client` in release mode on Windows and Linux, and attaches `sixm-<version>-windows-x64.zip`,
 `sixm-<version>-linux-x64.tar.gz` and `SHA256SUMS.txt` to a GitHub release. Each archive holds the server and
-client executables, `sixm-nativedb`, the embeddable library with `include/sixm.h`, `server.cfg`, `resources/`,
-`LICENSE`, and `NOTICE.md` with the CC BY 4.0 licence text for the native table compiled into the executables.
+client executables, `sixm-master`, the embeddable library with `include/sixm.h`, `server.cfg`, `resources/` and
+`LICENSE`. The Windows archive also holds `sixm-launcher.exe`.
 
 ## What is not here
 
-Nothing that runs the game, and nothing that hooks it: both are other projects' work, and SixM plugs into a hook
-through the C interface. Nothing draws remote players yet. None of the game-facing code has been run in the game.
+Nothing that runs the game, and nothing that gets into it: SixM's own in-game host has not been started, and
+SixM does not use other projects' hooks. Nothing draws remote players. None of the game-facing code has been run
+in the game.
 See [game-integration.md](game-integration.md) and the roadmap in the [README](../README.md#roadmap).

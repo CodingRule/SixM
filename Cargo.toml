@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/CodingRule/SixM"
@@ -14,6 +14,7 @@ sixm-protocol = { path = "crates/sixm-protocol" }
 sixm-lua = { path = "crates/sixm-lua" }
 sixm-natives = { path = "crates/sixm-natives" }
 sixm-client = { path = "crates/sixm-client" }
+sixm-master = { path = "crates/sixm-master" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

@@ -1,0 +1,52 @@
+name: Server list
+
+# The community server list (servers/) and its page (site/).
+# Pull requests are checked. A push to main builds the list and publishes it
+# with GitHub Pages, where the launcher reads it.
+on:
+  pull_request:
+    paths: ["servers/**", "site/**", ".github/workflows/server-list.yml"]
+  push:
+    branches: [main]
+    paths: ["servers/**", "site/**", ".github/workflows/server-list.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-list-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate servers/
+        run: python3 site/build.py --check
+
+  publish:
+    name: Publish
+    if: github.event_name != 'pull_request'
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: python3 site/build.py --out _site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deploy
+        uses: actions/deploy-pages@v4

@@ -107,7 +107,7 @@ impl Harness {
             &config,
             "sv_hostname \"Test Server\"\nsv_maxclients 8\nsv_tickrate 60\nsv_streamdistance 100\n\
              endpoint_add_tcp \"127.0.0.1:0\"\nset welcome_message \"hi there\"\n\
-             ensure chat\nensure welcome\nensure hello\nensure natives\nensure probe\n",
+             ensure chat\nensure welcome\nensure hello\nensure probe\n",
         )
         .unwrap();
 
@@ -145,11 +145,17 @@ impl Harness {
     }
 
     /// Join as a client that runs inside a game.
-    async fn join_in_game(&self, name: &str, game: Rc<dyn GameBridge>) -> (Client, Rc<Lines>) {
+    async fn join_in_game(
+        &self,
+        name: &str,
+        game: Rc<dyn GameBridge>,
+        allow_natives: bool,
+    ) -> (Client, Rc<Lines>) {
         let lines = Rc::new(Lines::default());
         let options = ClientOptions {
             port: self.app.server.port(),
             name: name.to_string(),
+            allow_natives,
             ..ClientOptions::default()
         };
         let client = Client::connect_with_game(options, lines.clone(), Some(game))
@@ -174,7 +180,7 @@ fn bundled_resources_start_without_script_errors() {
         let h = Harness::boot().await;
         assert_eq!(
             h.app.resources.running(),
-            ["chat", "welcome", "hello", "natives", "probe"]
+            ["chat", "welcome", "hello", "probe"]
         );
         let errors: Vec<String> = h
             .server_log
@@ -188,99 +194,87 @@ fn bundled_resources_start_without_script_errors() {
     });
 }
 
-/// A game whose clock reads 09:05 and whose player stands at a fixed spot.
+/// A game that answers two ids. SixM gives the numbers no meaning.
 #[derive(Default)]
 struct StubGame {
-    calls: RefCell<Vec<String>>,
+    calls: RefCell<Vec<(u64, usize)>>,
 }
 
 impl GameBridge for StubGame {
-    fn native_exists(&self, _hash: u64, name: Option<&str>) -> bool {
-        name.is_some()
+    fn native_exists(&self, id: u64) -> bool {
+        id == 0x21 || id == 0x22
     }
 
-    fn invoke_native(
-        &self,
-        _hash: u64,
-        name: Option<&str>,
-        args: &[u64],
-        ret: &mut [u64],
-    ) -> Result<(), String> {
-        let name = name.ok_or("raw calls are not served")?;
-        self.calls
-            .borrow_mut()
-            .push(format!("{name}({})", args.len()));
+    fn invoke_native(&self, id: u64, args: &[u64], ret: &mut [u64]) -> Result<(), String> {
+        self.calls.borrow_mut().push((id, args.len()));
         let float = |value: f32| u64::from(value.to_bits());
-        match name {
-            "GET_CLOCK_HOURS" => ret[0] = 9,
-            "GET_CLOCK_MINUTES" => ret[0] = 5,
-            "PLAYER_PED_ID" => ret.copy_from_slice(&[1, 2]),
-            "GET_ENTITY_COORDS" => {
-                ret.copy_from_slice(&[float(7.5) | float(8.5) << 32, float(9.5)])
-            }
-            "SET_CLOCK_TIME" => {}
-            other => return Err(format!("{other} is not in this stub")),
+        match id {
+            0x21 => ret[0] = 9,
+            0x22 => ret.copy_from_slice(&[float(7.5) | float(8.5) << 32, float(9.5)]),
+            other => return Err(format!("{other:#x} is not in this stub")),
         }
         Ok(())
     }
 }
 
+/// A resource whose client script calls natives only when a game is attached.
+const GAME_RESOURCE: &str = r#"
+RegisterCommand('gamehour', function()
+  if not IsGameAttached() then
+    print('no game is attached to this client')
+    return
+  end
+  print(('hour %d, exists %s'):format(InvokeNative(0x21, { returns = 'int32' }), tostring(DoesNativeExist(0x21))))
+  local pos = InvokeNative(0x22, { args = { 'int32' }, returns = 'vector3' }, 0)
+  print(('game: %.1f, %.1f, %.1f'):format(pos.x, pos.y, pos.z))
+  print('unknown', pcall(InvokeNative, 0x99, {}))
+end, false)
+"#;
+
 #[test]
-fn the_natives_example_runs_headless_and_in_a_game() {
+fn a_resource_calls_natives_in_a_game_and_degrades_without_one() {
     run(async {
         let h = Harness::boot().await;
+        let folder = h.dir.join("resources/gamecalls");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("manifest.lua"),
+            "name 'gamecalls'\nclient_script 'client.lua'\n",
+        )
+        .unwrap();
+        std::fs::write(folder.join("client.lua"), GAME_RESOURCE).unwrap();
+        h.app.resources.scan();
+        assert!(h.app.resources.start("gamecalls"));
 
-        // Headless: natives are described, and calling one is refused politely.
+        // Headless: the script sees there is no game and says so.
         let (alice, alice_lines) = h.join("Alice").await;
         assert!(!alice.has_game());
-        alice.execute_command("game");
-        alice.execute_command("native get_entity_coords");
-        alice.execute_command("model airgator");
-        alice.execute_command("gametime");
-        assert!(alice_lines.contains("this client is headless").is_some());
-        assert!(alice_lines
-            .contains("Vector3 GET_ENTITY_COORDS(Entity entity, BOOL alive)")
-            .is_some());
-        assert!(alice_lines
-            .contains("airgator is a vehicle, key 0x10880FEC5B245C35")
-            .is_some());
+        alice.execute_command("gamehour");
         assert!(alice_lines
             .contains("no game is attached to this client")
             .is_some());
 
-        // In a game: the same resource calls through the bridge.
+        // In a game whose host allowed natives: the same resource calls through the bridge.
         let game = Rc::new(StubGame::default());
-        let (bob, bob_lines) = h.join_in_game("Bob", game.clone()).await;
+        let (bob, bob_lines) = h.join_in_game("Bob", game.clone(), true).await;
         assert!(bob.has_game());
-        bob.set_coords(1.0, 2.0, 3.0);
-        for command in [
-            "game",
-            "gametime",
-            "noon",
-            "gamepos",
-            "native SET_CLOCK_TIME",
-        ] {
-            bob.execute_command(command);
-        }
+        bob.execute_command("gamehour");
+        assert!(bob_lines.contains("hour 9, exists true").is_some());
+        assert!(bob_lines.contains("game: 7.5, 8.5, 9.5").is_some());
         assert!(bob_lines
-            .contains("this client runs inside the game")
+            .any(|l| l.contains("unknown\tfalse") && l.contains("is not in this stub"))
             .is_some());
-        assert!(bob_lines.contains("09:05 in the game").is_some());
-        assert!(bob_lines.contains("it is noon").is_some());
-        assert!(bob_lines.contains("game:   7.5, 8.5, 9.5").is_some());
-        assert!(bob_lines.contains("synced: 1.0, 2.0, 3.0").is_some());
-        assert!(bob_lines.contains("in this game build: true").is_some());
         assert!(bob_lines.any(|l| l.contains("script error")).is_none());
-        assert_eq!(
-            *game.calls.borrow(),
-            [
-                "GET_CLOCK_HOURS(0)",
-                "GET_CLOCK_MINUTES(0)",
-                "SET_CLOCK_TIME(4)",
-                "PLAYER_PED_ID(0)",
-                "GET_ENTITY_COORDS(3)",
-            ]
-        );
+        assert_eq!(*game.calls.borrow(), [(0x21, 0), (0x22, 1), (0x99, 0)]);
+
+        // In a game whose host did not allow natives: calls are refused before the game sees them.
+        let strict = Rc::new(StubGame::default());
+        let (carol, carol_lines) = h.join_in_game("Carol", strict.clone(), false).await;
+        carol.execute_command("gamehour");
+        assert!(carol_lines
+            .any(|l| l.contains("script error") && l.contains("turned off"))
+            .is_some());
+        assert!(strict.calls.borrow().is_empty());
         h.shutdown().await;
     });
 }

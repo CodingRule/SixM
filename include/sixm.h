@@ -1,5 +1,5 @@
 /*
- * SixM client, C interface (ABI 1). MIT licence.
+ * SixM client, C interface (ABI 2). MIT licence.
  *
  * For programs hooked into the game: a script hook plugin, a trainer, a mod
  * loader. Link sixm.dll / libsixm.so, built from crates/sixm-client-ffi (on
@@ -24,8 +24,9 @@
  *   - From inside a callback you may call anything except sixm_client_pump
  *     (returns SIXM_E_BUSY) and sixm_client_destroy (does nothing).
  *
- * SixM never talks to the game's own online services and refuses to call
- * NETWORK natives. Keep a modified game offline.
+ * SixM never talks to the game's own online services. It cannot tell what a
+ * native id does, so keeping scripts away from natives that do is your
+ * callback's job. Keep a modified game offline.
  */
 #ifndef SIXM_H
 #define SIXM_H
@@ -37,7 +38,7 @@
 extern "C" {
 #endif
 
-#define SIXM_ABI_VERSION 1
+#define SIXM_ABI_VERSION 2
 
 /* Results. */
 #define SIXM_OK               0
@@ -79,24 +80,28 @@ typedef struct sixm_player {
 } sixm_player;
 
 /*
- * Natives. `hash` is the id from SixM's native table (the ScriptHook VI
- * NativeDB id) and `name` its name there, e.g. "GET_ENTITY_COORDS"; bind
- * whichever your hook knows natives by. `name` is NULL for a raw call
- * (InvokeNativeRaw), where only the id is known.
+ * Natives. SixM has no table of natives: a script names one by its 64-bit id
+ * and writes the signature itself. `id` is that number, passed through
+ * unchanged; what it means is between your hook and the scripts written for
+ * it. SixM checks the script's arguments against the script's signature and
+ * packs them. Your callback makes the call and is the last word on what is
+ * called: refuse ids you do not know, and anything that reaches the game's
+ * own online services.
  *
- * `args` holds `argc` 8-byte cells, already packed for the game:
- *   int, BOOL, Hash, handle   one cell
+ * `args` holds `argc` 8-byte cells:
+ *   bool, int32, hash         one cell, the value in the low 32 bits
+ *   int64                     one cell
  *   float                     one cell, the 32 bits of the float in the low half
  *   entity reference          two cells: lo, hi
- *   Vector3                   two cells: x | y << 32, then z
+ *   vector3                   two cells: x | y << 32, then z
  *   string                    one cell: pointer to NUL-terminated text, valid during the call
  * Write the `retc` cells the native returned to `ret` (0, 1 or 2 cells, the
  * same layouts). Return SIXM_OK, or anything else to make the script's call
  * fail with an error instead.
  */
-typedef int (*sixm_native_exists_fn)(void* user, uint64_t hash, const char* name);
-typedef int (*sixm_native_invoke_fn)(void* user, uint64_t hash, const char* name, const uint64_t* args,
-                                     uint32_t argc, uint64_t* ret, uint32_t retc);
+typedef int (*sixm_native_exists_fn)(void* user, uint64_t id);
+typedef int (*sixm_native_invoke_fn)(void* user, uint64_t id, const uint64_t* args, uint32_t argc,
+                                     uint64_t* ret, uint32_t retc);
 
 /* Any function pointer may be NULL. */
 typedef struct sixm_callbacks {
@@ -118,9 +123,9 @@ typedef struct sixm_options {
     uint16_t    port;              /* 0: the default, 30120 */
     uint8_t     secure;            /* non-zero: connect with TLS */
     uint8_t     run_scripts;       /* zero: do not run the server's client-side Lua */
-    uint8_t     allow_raw_natives; /* non-zero: scripts may call natives by raw id. A wrong
-                                      signature crashes the game: leave it 0 unless you trust
-                                      every server the player joins */
+    uint8_t     allow_natives;     /* non-zero: the server's scripts may call natives. A script
+                                      writes the signature itself and a wrong one can crash
+                                      the game: turn it on only for servers the player trusts */
     uint8_t     reserved[3];
     const char* host;              /* NULL: 127.0.0.1 */
     const char* name;              /* player name; NULL: "Player" */

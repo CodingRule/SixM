@@ -48,6 +48,12 @@ pub struct Settings {
     /// Proxies whose `X-Forwarded-For` is believed, by address.
     pub trusted_proxies: Option<Vec<std::net::IpAddr>>,
     pub tags: Option<Vec<String>>,
+    /// Master lists this server announces itself to (`sv_master`). Empty: unlisted.
+    pub masters: Option<Vec<String>>,
+    /// The `host:port` players should use instead of the bare IP address (`sv_listing_address`).
+    pub listing_address: Option<String>,
+    /// That address is served with TLS (`sv_listing_secure`).
+    pub listing_secure: Option<bool>,
     /// The `sql_*` settings of the `DB` script API.
     pub sql: SqlSettings,
 }
@@ -298,6 +304,40 @@ fn apply_setting(settings: &mut Settings, key: &str, value: &str) -> Option<Resu
             settings.trusted_proxies = Some(proxies);
             Ok(())
         }
+        "sv_master" => {
+            let mut masters = Vec::new();
+            for part in value.split([',', ' ']).filter(|p| !p.trim().is_empty()) {
+                match sixm_master::client::normalize_url(part) {
+                    Ok(url) => masters.push(url),
+                    Err(e) => return Some(Err(format!("sv_master: {e}"))),
+                }
+            }
+            settings.masters = Some(masters);
+            Ok(())
+        }
+        "sv_listing_address" => match sixm_master::split_address(value, 0) {
+            // Port 0 is what a missing port parses to here: the address must name one.
+            Some((_, port)) if port != 0 => {
+                settings.listing_address = Some(value.trim().to_string());
+                Ok(())
+            }
+            _ => Err(format!(
+                "sv_listing_address must be host:port, for example play.example.com:443 (got \"{value}\")"
+            )),
+        },
+        "sv_listing_secure" => match value.trim() {
+            "1" | "true" | "on" | "yes" => {
+                settings.listing_secure = Some(true);
+                Ok(())
+            }
+            "0" | "false" | "off" | "no" => {
+                settings.listing_secure = Some(false);
+                Ok(())
+            }
+            _ => Err(format!(
+                "sv_listing_secure must be true or false (got \"{value}\")"
+            )),
+        },
         _ => return None,
     };
     Some(result)
@@ -360,6 +400,9 @@ fn is_setting_convar(key: &str) -> bool {
             | "sv_tickrate"
             | "sv_streamdistance"
             | "sv_proxies"
+            | "sv_master"
+            | "sv_listing_address"
+            | "sv_listing_secure"
     )
 }
 

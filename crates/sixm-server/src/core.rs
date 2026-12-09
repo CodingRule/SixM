@@ -345,6 +345,11 @@ impl Server {
             .unwrap_or(self.inner.requested_port)
     }
 
+    /// Whether the server is accepting players: after `start`, before `stop`.
+    pub fn is_running(&self) -> bool {
+        self.inner.running.get()
+    }
+
     pub fn name(&self) -> String {
         self.inner.name.clone()
     }

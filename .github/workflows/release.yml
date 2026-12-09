@@ -31,16 +31,23 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
       - name: Build
-        run: cargo build --release --locked -p sixm-server -p sixm-client -p sixm-client-ffi -p sixm-natives
+        run: cargo build --release --locked -p sixm-server -p sixm-client -p sixm-client-ffi -p sixm-master
+      # The launcher needs a system web view to build. Windows runners have WebView2; the Linux
+      # archive ships without a launcher for now.
+      - name: Build the launcher
+        if: runner.os == 'Windows'
+        run: cargo build --release --locked --manifest-path launcher/src-tauri/Cargo.toml
       - name: Package
         shell: bash
         run: |
           dir="sixm-${GITHUB_REF_NAME#v}"
           mkdir -p "stage/$dir"
           cp "target/release/sixm-server${{ matrix.exe }}" "target/release/sixm-client${{ matrix.exe }}" "stage/$dir/"
-          cp "target/release/sixm-nativedb${{ matrix.exe }}" "stage/$dir/"
-          cp server.cfg LICENSE NOTICE.md "stage/$dir/"
-          cp crates/sixm-natives/data/LICENSE-CC-BY-4.0.txt "stage/$dir/"
+          cp "target/release/sixm-master${{ matrix.exe }}" "stage/$dir/"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp launcher/src-tauri/target/release/sixm-launcher.exe "stage/$dir/"
+          fi
+          cp server.cfg LICENSE "stage/$dir/"
           cp -r resources "stage/$dir/"
           # The embeddable client: the library, its import library on Windows, and the header.
           mkdir -p "stage/$dir/embed"

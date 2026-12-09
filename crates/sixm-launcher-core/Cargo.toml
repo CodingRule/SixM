@@ -1,0 +1,19 @@
+[package]
+name = "sixm-launcher-core"
+description = "What the SixM launcher does, without a window: server browser, console, session."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sixm-client.workspace = true
+sixm-master.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+sixm-server = { path = "../sixm-server" }

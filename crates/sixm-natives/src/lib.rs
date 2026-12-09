@@ -1,43 +1,23 @@
-//! What SixM knows about GTA VI's script natives, without the game.
+//! Calling game natives, without the game.
 //!
-//! A native is a game function that scripts can call. This crate holds a
-//! table of them (name, parameter types, return type), turns script values
-//! into the 8-byte cells a native takes, and turns the cells it returns back
-//! into values. It never calls anything itself: the caller hands the cells to
-//! whatever is hooked into the game (see `sixm-client`'s `GameBridge`).
+//! A native is a game function that scripts can call. This crate turns script
+//! values into the 8-byte cells a native takes and turns the cells it returns
+//! back into values. It never calls anything itself: the caller hands the
+//! cells to whatever is hooked into the game (see `sixm-client`'s
+//! `GameBridge`).
 //!
-//! The bundled table is derived from the ScriptHook VI NativeDB, which is
-//! licensed CC BY 4.0. See `data/NOTICE.md`.
+//! SixM carries no table of natives. A script names a native by its id and
+//! spells out the signature itself (see [`Signature`]).
 //!
-//! Layout facts used here, all per the NativeDB for build 1.0.2.1:
+//! Cell layouts:
 //!   - every argument and return value is made of 8-byte cells;
-//!   - an entity reference (ped, vehicle, object, pickup) is 16 bytes, two cells;
-//!   - a `Vector3` passed by value is two cells: `x | y << 32`, then `z`.
+//!   - an entity reference (ped, vehicle, object) is 16 bytes, two cells;
+//!   - a `vector3` passed by value is two cells: `x | y << 32`, then `z`.
 
-use std::collections::{BTreeSet, HashMap};
 use std::ffi::CString;
 use std::fmt;
-use std::sync::OnceLock;
 
-pub mod import;
-pub mod models;
-
-pub use models::ModelCatalog;
-
-/// The game build the bundled table describes (Xbox Series executable 1.0.2.1).
-pub const BUNDLED_BUILD: &str = "1.0.2.1";
-/// PE timestamp of that executable; the NativeDB is keyed by it.
-pub const BUNDLED_BUILD_ID: u32 = 1_794_606_036;
-
-const BUNDLED_TSV: &str = include_str!("../data/natives-1794606036.tsv");
-
-/// Namespaces whose natives SixM refuses to call, whatever the script asks.
-///
-/// `NETWORK` drives the game's own online services. SixM does its own
-/// networking and must never touch those.
-pub const DENIED_NAMESPACES: &[&str] = &["NETWORK"];
-
-/// Most cells one call may pass. The largest native in the table takes 34.
+/// Most cells one call may pass.
 pub const MAX_ARG_CELLS: usize = 64;
 /// Most cells a native returns (an entity reference or a vector).
 pub const MAX_RET_CELLS: usize = 2;
@@ -64,8 +44,7 @@ pub enum Type {
     Int,
     /// 32-bit hash in one cell. Scripts may pass a string, which is hashed.
     Hash,
-    /// One opaque cell: `Any` and the handle types that are a single cell
-    /// (`Cam`, `Blip`, `Interior`, ...).
+    /// One opaque 64-bit cell.
     Cell,
     Bool,
     /// 32-bit float in one cell.
@@ -76,30 +55,25 @@ pub enum Type {
     Vector3,
     /// Pointer to a NUL-terminated string.
     Str,
-    /// A pointer the native reads or writes through. Not callable from
-    /// scripts: the pointed-to layouts are not established.
+    /// A pointer the native reads or writes through. Scripts cannot pass one.
     Pointer,
 }
 
 impl Type {
-    /// Parse a NativeDB type name (`BOOL`, `Ped`, `const char*`, ...) or one
-    /// of the lower-case names explicit signatures use (`bool`, `entity`, ...).
+    /// Parse a type name as scripts write it in a signature: `void`, `bool`,
+    /// `int32`, `int64`, `float`, `hash`, `string`, `entity`, `vector3`.
     pub fn parse(name: &str) -> Option<Type> {
-        let name = name.trim();
-        Some(match name {
+        Some(match name.trim() {
             "void" => Type::Void,
             "int" | "int32" | "uint32" | "int8" | "uint8" | "int16" | "uint16" => Type::Int,
-            "Hash" | "hash" => Type::Hash,
-            "Any" | "any" | "int64" | "uint64" | "Cam" | "Volume" | "Prompt" | "ScrHandle"
-            | "Blip" | "Interior" | "ItemSet" | "AnimScene" | "FireId" => Type::Cell,
-            "BOOL" | "bool" => Type::Bool,
+            "hash" => Type::Hash,
+            "any" | "int64" | "uint64" => Type::Cell,
+            "bool" => Type::Bool,
             "float" => Type::Float,
-            "Entity" | "Ped" | "Vehicle" | "Object" | "Pickup" | "entity" | "ped" | "vehicle"
-            | "object" | "guid" => Type::Entity,
-            "Vector3" | "vector3" => Type::Vector3,
-            "const char*" | "string" => Type::Str,
+            "entity" | "ped" | "vehicle" | "object" | "guid" => Type::Entity,
+            "vector3" => Type::Vector3,
+            "string" => Type::Str,
             "pointer" => Type::Pointer,
-            other if other.ends_with('*') => Type::Pointer,
             _ => return None,
         })
     }
@@ -114,248 +88,7 @@ impl Type {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Param {
-    pub ty: Type,
-    /// The type as the NativeDB spells it (`Ped`, `BOOL`, ...).
-    pub type_name: String,
-    pub name: String,
-}
-
-/// One native of the table.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Native {
-    /// The NativeDB's 64-bit id for this native.
-    pub hash: u64,
-    pub namespace: String,
-    pub name: String,
-    pub params: Vec<Param>,
-    pub ret: Type,
-    pub ret_name: String,
-    /// How sure the NativeDB is of the *name*, in its own words:
-    /// `verified-high`, `corroborated`, `guide`, ... Types and cell counts
-    /// come from the executable and do not depend on it.
-    pub confidence: String,
-}
-
-impl Native {
-    pub fn arg_cells(&self) -> usize {
-        self.params.iter().map(|p| p.ty.cells()).sum()
-    }
-
-    pub fn ret_cells(&self) -> usize {
-        self.ret.cells()
-    }
-
-    /// `Ok` when a script may call this native by name.
-    pub fn callable(&self) -> Result<(), String> {
-        if DENIED_NAMESPACES.contains(&self.namespace.as_str()) {
-            return Err(format!(
-                "{} natives are refused: SixM never drives the game's own online services",
-                self.namespace
-            ));
-        }
-        if let Some(p) = self.params.iter().find(|p| p.ty == Type::Pointer) {
-            return Err(format!(
-                "parameter \"{}\" is a pointer ({}), which scripts cannot pass yet",
-                p.name, p.type_name
-            ));
-        }
-        Ok(())
-    }
-
-    /// `Vector3 GET_ENTITY_COORDS(Entity entity, BOOL alive)`
-    pub fn signature(&self) -> String {
-        let params: Vec<String> = self
-            .params
-            .iter()
-            .map(|p| format!("{} {}", p.type_name, p.name))
-            .collect();
-        format!("{} {}({})", self.ret_name, self.name, params.join(", "))
-    }
-}
-
-/// A table of natives for one game build.
-#[derive(Debug, Default)]
-pub struct NativeDb {
-    build: String,
-    natives: Vec<Native>,
-    by_name: HashMap<String, usize>,
-    by_hash: HashMap<u64, usize>,
-    /// Ids that must never be called, named or not.
-    denied: BTreeSet<u64>,
-}
-
-impl NativeDb {
-    /// The table compiled into SixM.
-    pub fn bundled() -> &'static NativeDb {
-        static DB: OnceLock<NativeDb> = OnceLock::new();
-        DB.get_or_init(|| {
-            NativeDb::parse_tsv(BUNDLED_TSV).expect("the bundled native table is well-formed")
-        })
-    }
-
-    pub fn from_natives(build: &str, natives: Vec<Native>) -> Result<NativeDb, String> {
-        let mut db = NativeDb {
-            build: build.to_string(),
-            natives: Vec::with_capacity(natives.len()),
-            by_name: HashMap::new(),
-            by_hash: HashMap::new(),
-            denied: BTreeSet::new(),
-        };
-        for native in natives {
-            let index = db.natives.len();
-            if db.by_name.insert(native.name.clone(), index).is_some() {
-                return Err(format!("native name {} appears twice", native.name));
-            }
-            if db.by_hash.insert(native.hash, index).is_some() {
-                return Err(format!("native hash {:#018X} appears twice", native.hash));
-            }
-            if DENIED_NAMESPACES.contains(&native.namespace.as_str()) {
-                db.denied.insert(native.hash);
-            }
-            db.natives.push(native);
-        }
-        Ok(db)
-    }
-
-    /// Mark ids that must never be called. The importer uses it for natives
-    /// that have no name in the table but are known to be off limits.
-    pub fn deny(&mut self, hashes: impl IntoIterator<Item = u64>) {
-        self.denied.extend(hashes);
-    }
-
-    /// Whether calling this id is refused, by name or by raw id.
-    pub fn is_denied(&self, hash: u64) -> bool {
-        self.denied.contains(&hash)
-    }
-
-    pub fn denied_count(&self) -> usize {
-        self.denied.len()
-    }
-
-    /// Parse SixM's own compact format, the one [`NativeDb::to_tsv`] writes:
-    /// `hash <tab> namespace <tab> name <tab> return <tab> params <tab> confidence`,
-    /// where params is `Type name` pairs joined by commas (or `-` for none).
-    /// Lines starting with `#` are comments; `#build <id>` names the build and
-    /// `!deny <hash>` marks an id that must never be called.
-    pub fn parse_tsv(text: &str) -> Result<NativeDb, String> {
-        let mut build = String::new();
-        let mut natives = Vec::new();
-        let mut denied = Vec::new();
-        for (number, line) in text.lines().enumerate() {
-            let fail = |what: &str| format!("line {}: {what}", number + 1);
-            let line = line.trim_end_matches('\r');
-            if let Some(rest) = line.strip_prefix("#build ") {
-                build = rest.trim().to_string();
-                continue;
-            }
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if let Some(rest) = line.strip_prefix("!deny\t") {
-                denied.push(parse_hash(rest).ok_or_else(|| fail("bad hash"))?);
-                continue;
-            }
-            let fields: Vec<&str> = line.split('\t').collect();
-            let [hash, namespace, name, ret_name, params, confidence] = fields[..] else {
-                return Err(fail("expected 6 tab-separated fields"));
-            };
-            let hash = parse_hash(hash).ok_or_else(|| fail("bad hash"))?;
-            let ret = Type::parse(ret_name).ok_or_else(|| fail("unknown return type"))?;
-            if ret == Type::Pointer || ret == Type::Str {
-                return Err(fail("unsupported return type"));
-            }
-            let mut parsed = Vec::new();
-            if params != "-" {
-                for param in params.split(',') {
-                    let (type_name, param_name) = param
-                        .rsplit_once(' ')
-                        .ok_or_else(|| fail("parameter without a name"))?;
-                    let ty = Type::parse(type_name).filter(|t| *t != Type::Void);
-                    parsed.push(Param {
-                        ty: ty.ok_or_else(|| fail("unknown parameter type"))?,
-                        type_name: type_name.to_string(),
-                        name: param_name.to_string(),
-                    });
-                }
-            }
-            let native = Native {
-                hash,
-                namespace: namespace.to_string(),
-                name: name.to_string(),
-                params: parsed,
-                ret,
-                ret_name: ret_name.to_string(),
-                confidence: confidence.to_string(),
-            };
-            if native.arg_cells() > MAX_ARG_CELLS {
-                return Err(fail("too many argument cells"));
-            }
-            natives.push(native);
-        }
-        let mut db = NativeDb::from_natives(&build, natives)?;
-        db.deny(denied);
-        Ok(db)
-    }
-
-    /// The table in the format [`NativeDb::parse_tsv`] reads, without the
-    /// comment header.
-    pub fn to_tsv(&self) -> String {
-        let mut out = String::new();
-        for hash in &self.denied {
-            // Named natives of a denied namespace are denied by their rows.
-            if !self.by_hash.contains_key(hash) {
-                out.push_str(&format!("!deny\t{hash:#018X}\n"));
-            }
-        }
-        for n in &self.natives {
-            let params: Vec<String> = n
-                .params
-                .iter()
-                .map(|p| format!("{} {}", p.type_name, p.name))
-                .collect();
-            let params = if params.is_empty() {
-                "-".to_string()
-            } else {
-                params.join(",")
-            };
-            out.push_str(&format!(
-                "{:#018X}\t{}\t{}\t{}\t{}\t{}\n",
-                n.hash, n.namespace, n.name, n.ret_name, params, n.confidence
-            ));
-        }
-        out
-    }
-
-    /// The game build this table describes, e.g. `1.0.2.1`.
-    pub fn build(&self) -> &str {
-        &self.build
-    }
-
-    pub fn len(&self) -> usize {
-        self.natives.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.natives.is_empty()
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = &Native> {
-        self.natives.iter()
-    }
-
-    /// Look a native up by name. Names are upper-case; the lookup is exact.
-    pub fn get(&self, name: &str) -> Option<&Native> {
-        self.by_name.get(name).map(|&i| &self.natives[i])
-    }
-
-    pub fn get_by_hash(&self, hash: u64) -> Option<&Native> {
-        self.by_hash.get(&hash).map(|&i| &self.natives[i])
-    }
-}
-
-/// `0x6C660BB25792A0F9`, with or without the prefix.
+/// A native id as scripts write it: hex digits, with or without `0x`.
 pub fn parse_hash(text: &str) -> Option<u64> {
     let text = text.trim();
     let digits = text
@@ -553,8 +286,8 @@ pub fn unpack_ret(ty: Type, cells: &[u64]) -> Value {
     }
 }
 
-/// A signature a script spells out itself, for natives the table has no name
-/// for. Type names are the lower-case ones [`Type::parse`] accepts.
+/// The signature of a native, as the script calling it spells it out. Type
+/// names are the ones [`Type::parse`] accepts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signature {
     pub params: Vec<Type>,

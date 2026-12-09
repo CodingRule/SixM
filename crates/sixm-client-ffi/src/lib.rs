@@ -23,7 +23,7 @@ use sixm_client::{Client, ClientListener, ClientOptions, EntityState, GameBridge
 
 /// Version of this interface. It changes when a struct or a function changes
 /// incompatibly; additions do not change it.
-pub const SIXM_ABI_VERSION: u32 = 1;
+pub const SIXM_ABI_VERSION: u32 = 2;
 
 pub const SIXM_OK: c_int = 0;
 pub const SIXM_E_INVALID_ARG: c_int = -1;
@@ -77,12 +77,10 @@ pub type SixmJoinedFn = unsafe extern "C" fn(user: *mut c_void, id: u16, name: *
 pub type SixmLeftFn =
     unsafe extern "C" fn(user: *mut c_void, id: u16, name: *const c_char, reason: *const c_char);
 pub type SixmDisconnectedFn = unsafe extern "C" fn(user: *mut c_void, reason: *const c_char);
-pub type SixmNativeExistsFn =
-    unsafe extern "C" fn(user: *mut c_void, hash: u64, name: *const c_char) -> c_int;
+pub type SixmNativeExistsFn = unsafe extern "C" fn(user: *mut c_void, id: u64) -> c_int;
 pub type SixmNativeInvokeFn = unsafe extern "C" fn(
     user: *mut c_void,
-    hash: u64,
-    name: *const c_char,
+    id: u64,
     args: *const u64,
     argc: u32,
     ret: *mut u64,
@@ -116,8 +114,8 @@ pub struct SixmOptions {
     pub secure: u8,
     /// Zero: do not run the server's client-side Lua.
     pub run_scripts: u8,
-    /// Non-zero: let scripts call natives by raw id (`InvokeNativeRaw`).
-    pub allow_raw_natives: u8,
+    /// Non-zero: let the server's scripts call natives (`InvokeNative`).
+    pub allow_natives: u8,
     pub reserved: [u8; 3],
     /// Server address. Null means 127.0.0.1.
     pub host: *const c_char,
@@ -205,37 +203,26 @@ struct HostGame {
 }
 
 impl GameBridge for HostGame {
-    fn native_exists(&self, hash: u64, name: Option<&str>) -> bool {
-        let Some(exists) = self.callbacks.native_exists else {
+    fn native_exists(&self, id: u64) -> bool {
+        match self.callbacks.native_exists {
+            // SAFETY: the host promised a callable function for the lifetime of the client.
+            Some(exists) => unsafe { exists(self.callbacks.user, id) != 0 },
             // A host that cannot say is assumed to try.
-            return true;
-        };
-        let name = name.map(c_text);
-        let pointer = name.as_ref().map_or(std::ptr::null(), |n| n.as_ptr());
-        // SAFETY: the host promised a callable function; `name` outlives the call.
-        unsafe { exists(self.callbacks.user, hash, pointer) != 0 }
+            None => true,
+        }
     }
 
-    fn invoke_native(
-        &self,
-        hash: u64,
-        name: Option<&str>,
-        args: &[u64],
-        ret: &mut [u64],
-    ) -> Result<(), String> {
+    fn invoke_native(&self, id: u64, args: &[u64], ret: &mut [u64]) -> Result<(), String> {
         let invoke = self
             .callbacks
             .native_invoke
             .ok_or("the host cannot call natives")?;
-        let name = name.map(c_text);
-        let pointer = name.as_ref().map_or(std::ptr::null(), |n| n.as_ptr());
         // SAFETY: the host promised a callable function; every pointer is valid for the call
         // and the lengths are the slices' own.
         let code = unsafe {
             invoke(
                 self.callbacks.user,
-                hash,
-                pointer,
+                id,
                 args.as_ptr(),
                 args.len() as u32,
                 ret.as_mut_ptr(),
@@ -375,7 +362,7 @@ pub unsafe extern "C" fn sixm_client_create(
             },
             secure: options.secure != 0,
             run_scripts: options.run_scripts != 0,
-            allow_raw_natives: options.allow_raw_natives != 0,
+            allow_natives: options.allow_natives != 0,
         };
 
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread()

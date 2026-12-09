@@ -33,6 +33,46 @@ pub struct App {
     quit: Rc<RefCell<Option<tokio::sync::oneshot::Sender<()>>>>,
 }
 
+/// Where and how this server lists itself (`sv_master` and friends).
+#[derive(Default)]
+struct Listing {
+    masters: Vec<String>,
+    address: Option<String>,
+    secure: bool,
+}
+
+/// Tell every configured master list that this server exists, once a minute
+/// for as long as it runs. A master drops a server that stops announcing, so
+/// there is nothing to do on shutdown. Each master's state is logged when it
+/// changes, not every minute.
+async fn announce_loop(server: Server, listing: Listing, port: u16, log: Logger) {
+    let announcement = sixm_master::Announce {
+        port,
+        address: listing.address.clone(),
+        secure: listing.secure,
+    };
+    // Per master: the last thing logged about it.
+    let mut last: Vec<Option<String>> = vec![None; listing.masters.len()];
+    while server.is_running() {
+        for (master, last) in listing.masters.iter().zip(&mut last) {
+            let outcome = match sixm_master::client::announce(master, &announcement).await {
+                Ok(reply) if reply.ok => format!("listed on {master} as {}", reply.address),
+                Ok(reply) => format!("{master} refused to list this server: {}", reply.error),
+                Err(e) => format!("could not announce to {master}: {e}"),
+            };
+            if last.as_deref() != Some(outcome.as_str()) {
+                if outcome.starts_with("listed") {
+                    log.info(outcome.clone());
+                } else {
+                    log.warn(outcome.clone());
+                }
+                *last = Some(outcome);
+            }
+        }
+        tokio::time::sleep(sixm_master::ANNOUNCE_INTERVAL).await;
+    }
+}
+
 impl App {
     /// Start a server. Must be called inside a tokio `LocalSet`.
     pub async fn start(options: AppOptions) -> Result<App, String> {
@@ -44,6 +84,7 @@ impl App {
         };
         let mut convars = BTreeMap::new();
         let mut sql = SqlSettings::default();
+        let mut listing = Listing::default();
         // None = no configuration file: start everything that is found.
         let ensure: Option<Vec<String>>;
 
@@ -91,6 +132,11 @@ impl App {
                 if let Some(v) = s.tags {
                     server_options.tags = v;
                 }
+                listing = Listing {
+                    masters: s.masters.unwrap_or_default(),
+                    address: s.listing_address,
+                    secure: s.listing_secure.unwrap_or(false),
+                };
                 sql = s.sql;
                 server_options.vars = applied.info_vars.into_iter().collect();
                 convars = applied.convars.into_iter().collect();
@@ -159,6 +205,9 @@ impl App {
             "{} is listening on port {port} (http://127.0.0.1:{port}/)",
             server.name()
         ));
+        if !listing.masters.is_empty() {
+            tokio::task::spawn_local(announce_loop(server.clone(), listing, port, log.clone()));
+        }
         Ok(app)
     }
 

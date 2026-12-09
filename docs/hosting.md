@@ -27,11 +27,11 @@ extracted folder:
 On Linux:
 
 ```sh
-tar -xzf sixm-0.3.0-linux-x64.tar.gz
+tar -xzf sixm-0.4.0-linux-x64.tar.gz
 ```
 
 ```sh
-cd sixm-0.3.0
+cd sixm-0.4.0
 ```
 
 ```sh
@@ -62,7 +62,7 @@ release comes with a `SHA256SUMS.txt` file if you want to check a download. On W
 with the line for the zip:
 
 ```powershell
-Get-FileHash .\sixm-0.3.0-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\sixm-0.4.0-windows-x64.zip -Algorithm SHA256
 ```
 
 On Linux, with `SHA256SUMS.txt` in the same folder as the archive:

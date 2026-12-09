@@ -61,9 +61,11 @@ cargo run --release -p sixm-client -- --name Alice --wander
 | `crates/sixm-lua` | Sandboxed Lua 5.4 runtime: `src/lib.rs`, the scheduler and script API in `src/bootstrap.lua`, the JSON bridge in `src/json.rs` |
 | `crates/sixm-server` | Dedicated server: `core.rs` (networking, sync, HTTP), `config.rs`, `manifest.rs`, `resources.rs` (resource manager and server natives), `db.rs` and `db.lua` (database worker and the `DB` script API), `app.rs` (startup and console commands), `main.rs` (CLI) |
 | `crates/sixm-client` | Headless client: `lib.rs` (connection and client functions), `game.rs` (game natives for scripts), `main.rs` (CLI, bots) |
-| `crates/sixm-natives` | Native table, argument packing, model keys, the `sixm-nativedb` tool. The files in `data/` are generated and CC BY 4.0: do not edit them by hand |
+| `crates/sixm-natives` | Game native calls: value types, argument packing, the name hash. No table of natives: SixM ships none |
 | `crates/sixm-client-ffi`, `include/sixm.h` | The client as a C library. Changing a struct or a function there means changing the header, `tests/smoke.c` and `SIXM_ABI_VERSION` together |
-| `integrations/` | Programs that embed the client. Source only; no ScriptHook VI code or headers are copied in |
+| `crates/sixm-master` | Server lists: the `sixm-master` program and the code that reads any list |
+| `crates/sixm-launcher-core`, `launcher/` | The launcher. Logic and tests are in the core crate; `launcher/src-tauri` is the Tauri shell (outside the workspace) and `launcher/ui` the window |
+| `servers/`, `site/` | The community server list and the page that publishes it |
 
 ## Making a change
 

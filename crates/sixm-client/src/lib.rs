@@ -43,9 +43,10 @@ pub struct ClientOptions {
     pub secure: bool,
     /// Run the server's client-side Lua.
     pub run_scripts: bool,
-    /// Let scripts call natives by raw id with a signature of their own
-    /// (`InvokeNativeRaw`). Off by default: a wrong signature crashes the game.
-    pub allow_raw_natives: bool,
+    /// Let the server's scripts call game natives (`InvokeNative`). Off by
+    /// default: a script names a native by id and writes its signature itself,
+    /// and a wrong one can crash the game.
+    pub allow_natives: bool,
 }
 
 impl Default for ClientOptions {
@@ -57,7 +58,7 @@ impl Default for ClientOptions {
             build: format!("sixm-client/{VERSION}"),
             secure: false,
             run_scripts: true,
-            allow_raw_natives: false,
+            allow_natives: false,
         }
     }
 }
@@ -557,7 +558,7 @@ impl Client {
             game::install(
                 runtime.lua(),
                 self.inner.game.clone(),
-                self.inner.options.allow_raw_natives,
+                self.inner.options.allow_natives,
             )
         });
         if let Err(e) = installed {

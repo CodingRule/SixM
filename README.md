@@ -7,7 +7,7 @@
 <p align="center">
   <b>An open-source multiplayer framework for GTA VI (GTA 6): a dedicated server, a Lua resource system and a client,
   with gameplay written as scripts.</b><br>
-  What FiveM is to GTA V, SixM aims to be for GTA VI. In development: the in-game client is unproven.
+  What FiveM is to GTA V, SixM aims to be for GTA VI. In development: nothing runs inside the game yet.
 </p>
 
 <p align="center">
@@ -31,19 +31,20 @@
 </p>
 
 > [!IMPORTANT]
-> **SixM is pre-alpha (v0.3.0). You cannot play GTA VI multiplayer with it today.**
+> **SixM is pre-alpha (v0.4.0). You cannot play GTA VI multiplayer with it today.**
 >
 > - SixM does **not** launch, modify or contain GTA VI.
-> - What works and is tested: the dedicated server, the Lua resource system, and a **headless client** (no graphics)
->   used for testing and bots.
-> - New in 0.3, and **never run in the game**: a table of GTA VI's natives, native calls from client Lua, a C
->   library for putting the SixM client inside a program hooked into the game, and a first plugin for
->   [ScriptHook VI](https://github.com/modpapi/scripthook-vi). All of it is tested against stand-ins for the game.
->   Nothing shows other players in the world yet.
-> - Running the game on a PC is not SixM's work, and the community layer that did it has been taken down. Read
+> - What works and is tested: the dedicated server, the Lua resource system, the **launcher** (server list, search,
+>   console, connect) and a **headless client** used for testing and bots.
+> - The launcher joins servers with SixM's own client. **No game is attached to it**: a connection shows the
+>   server's players and script output, not a game window.
+> - **Everything in SixM is SixM's own.** It is not built on other GTA VI projects' hooks, loaders or native
+>   databases, and it does not run as a plugin of one. SixM's own way into the game has not been started. Read
 >   [docs/game-integration.md](docs/game-integration.md) before expecting anything.
-> - **Can you run the game legally? [You can help.](#help-wanted)**
 > - No game files, keys or assets are in this repository, and none ever will be.
+
+If anyone from [gtagta.com](https://gtagta.com/) or [portwatch-sixm.xyz](https://portwatch-sixm.xyz) wants the
+collab, I'm down for it.
 
 ## What works today
 
@@ -59,11 +60,12 @@
 | ✅ | Script watchdog | A script that runs too long without yielding is stopped and the error is logged; the server keeps running |
 | ✅ | Headless client | Connects, runs client Lua, can simulate movement. For tests and bots |
 | ✅ | Load testing | `sixm-client --bots 500` joins as many wandering players and prints ping and streaming figures |
-| ✅ | Native table | 2,204 named GTA VI natives (build 1.0.2.1) with signatures, and 1,205 model keys. Adapted from the ScriptHook VI NativeDB (CC BY 4.0). See [docs/natives.md](docs/natives.md) |
-| 🧪 | Natives from client Lua | `Natives.GET_ENTITY_COORDS(ped, true)`, type-checked against the table. Tested against a stand-in for the game, **not in the game** |
+| ✅ | Launcher | A desktop app: server list with search and filters, favourites, history, direct connect, and a console (`F8`) where `connect host:port` works. Joins with SixM's own client. See [docs/launcher.md](docs/launcher.md) |
+| ✅ | Server lists | A community list published from this repository (add a file with your address), and `sixm-master`, a live list servers announce themselves to. See [docs/server-list.md](docs/server-list.md) |
+| 🧪 | Natives from client Lua | `InvokeNative(id, signature, ...)`, with every argument checked against the signature the script wrote. SixM ships no table of natives. Tested against a stand-in for the game, **not in the game**. See [docs/natives.md](docs/natives.md) |
 | 🧪 | Embeddable client | `sixm.dll` / `libsixm.so` with a C header, for a program hooked into the game. Tested from Rust and C, **not in the game**. See [docs/embedding.md](docs/embedding.md) |
 | ✅ | Standalone executables | Native `sixm-server` and `sixm-client` binaries for Windows and Linux (about 4 MB and 2 MB on Windows). The Linux build is built in CI and has not been run on a real host yet |
-| 🚧 | In-game client | A [ScriptHook VI plugin](integrations/scripthook-vi/README.md) sends the local player's position and serves native calls. It compiles and has **never been run in the game**. Nothing shows other players in the world yet |
+| ❌ | In-game client | Not started. SixM needs its own host inside the game (loader, script thread, native calls); it does not use other projects' hooks. Nothing shows other players in the world |
 | ❌ | UDP transport | Transport is WebSocket over TCP for now |
 | ❌ | Entity ownership, vehicles, state bags | Only player state is synced |
 | ❌ | Server-authoritative validation | Client-reported state is sanity-checked, not validated against game rules |
@@ -77,8 +79,8 @@ SixM is written in Rust. You can download a release or build it yourself.
 
 Get the archive for your system from the [releases page](https://github.com/CodingRule/SixM/releases):
 `sixm-<version>-windows-x64.zip` or `sixm-<version>-linux-x64.tar.gz`. Each one holds `sixm-server`, `sixm-client`,
-`sixm-nativedb`, `server.cfg`, the `resources/` folder, the embeddable client in `embed/`, `LICENSE` and the notices
-for the third-party native table. Unpack it, open a terminal in the unpacked folder and start the
+`sixm-master`, `server.cfg`, the `resources/` folder, the embeddable client in `embed/` and `LICENSE`. The Windows
+archive also holds the launcher, `sixm-launcher.exe`. Unpack it, open a terminal in the unpacked folder and start the
 server:
 
 ```powershell
@@ -148,8 +150,10 @@ the server refuses players beyond it.
 Both the server and the client read commands from their terminal. In the server console try `help`, `status`,
 `players` or `say hello`; in the client try `say hello`, `hello`, `near`, `/pos 10 20 0` or `/list`. `help`, `status`,
 `/pos` and `/list` are built in; the others come from the resources that ship in `resources/`: `chat`,
-`welcome`, `hello` and `natives`. The `natives` example describes game natives (`native GET_ENTITY_COORDS`,
-`model airgator`) and calls them when the client runs inside a game.
+`welcome` and `hello`.
+
+To use the launcher instead of the headless client, build it (see [docs/launcher.md](docs/launcher.md)), press
+`F8` and type `connect 127.0.0.1:30120`.
 
 Run the tests:
 
@@ -281,10 +285,11 @@ flowchart LR
   loading from scripts. A watchdog stops a script that runs too long without yielding.
 - **Client scripts are real.** The headless client runs each resource's client scripts in its own Lua runtime, so
   both halves of a resource can be tested without a game.
-- **Natives by name.** Client scripts call game natives through a table SixM carries. SixM checks the arguments;
-  the program hooked into the game makes the call. With no game attached the call is a script error.
-- **Six Rust crates.** `sixm-protocol` (wire format), `sixm-lua` (script runtime), `sixm-natives` (native table),
-  `sixm-server`, `sixm-client` and `sixm-client-ffi` (the client as a C library).
+- **Natives by id.** A client script names a game native by its id and writes the signature itself. SixM checks
+  the arguments; the program inside the game makes the call. With no game attached the call is a script error.
+- **Eight Rust crates.** `sixm-protocol` (wire format), `sixm-lua` (script runtime), `sixm-natives` (native call
+  packing), `sixm-server`, `sixm-client`, `sixm-client-ffi` (the client as a C library), `sixm-master` (server
+  list) and `sixm-launcher-core` (the launcher without its window). The launcher's window is in `launcher/`.
 
 **Why Rust.** An in-game client has to be native code that can be loaded next to the game, which the earlier Node.js
 implementation could not be. The port also made the Windows executables small (about 2 MB each instead of about 96 MB) and
@@ -339,12 +344,13 @@ same, so the mental model carries over. The game-facing parts do not exist yet.
 |---|---|---|
 | `fxmanifest.lua` | `manifest.lua` | `name`, `description`, `author`, `version`, `server_script(s)`, `client_script(s)`, `shared_script(s)` |
 | `server.cfg`, `ensure` | `server.cfg`, `ensure` | Same idea. See [docs/configuration.md](docs/configuration.md) for what is supported |
+| The FiveM client and its server list | The SixM launcher | Server list, search, favourites, `F8` console, `connect`. No game behind it yet |
 | `Citizen.CreateThread`, `Citizen.Wait`, `SetTimeout` | Same names | `CreateThread` and `Wait` aliases included |
 | `AddEventHandler`, `RegisterNetEvent`, `TriggerEvent` | Same names | |
 | `TriggerClientEvent`, `TriggerServerEvent`, `source` | Same names | Target `-1` means everyone |
 | `RegisterCommand`, `exports`, convars | Same names | |
 | `GetPlayers`, `GetPlayerName`, `DropPlayer`, ... | Same names | A small subset. See [docs/scripting.md](docs/scripting.md) |
-| Game natives (peds, vehicles, world) | `Natives.NAME(...)` on the client | Only in a client embedded in the game, which is untested there. GTA VI's natives, entity references and model keys differ from GTA V's. See [docs/natives.md](docs/natives.md) |
+| Game natives (peds, vehicles, world) | `InvokeNative(id, signature, ...)` on the client | Only in a client embedded in the game, which does not exist yet. SixM ships no native names or ids. See [docs/natives.md](docs/natives.md) |
 | NUI (HTML UI) | **Not available** | |
 | OneSync | **No equivalent** | Only basic distance-based stream culling of player state |
 | State bags | **Not available** | On the roadmap |
@@ -352,8 +358,8 @@ same, so the mental model carries over. The game-facing parts do not exist yet.
 | Lua 5.4, JavaScript, C# runtimes | **Lua 5.4 only** | Lua 5.4, as in FiveM. There is no JavaScript or C# runtime |
 | UDP (ENet) transport | **WebSocket over TCP** | UDP is on the roadmap |
 
-Existing FiveM resources will not run unmodified: GTA VI's natives are not GTA V's, and there is no NUI or framework
-layer to call into.
+Existing FiveM resources will not run unmodified: SixM has no table of native names, and there is no NUI or
+framework layer to call into.
 
 ## Roadmap
 
@@ -362,14 +368,17 @@ layer to call into.
 - [x] Watchdog for runaway scripts ([#8](https://github.com/CodingRule/SixM/issues/8))
 - [x] Linux release builds ([#11](https://github.com/CodingRule/SixM/issues/11))
 - [x] Database API for resources, SQLite ([#14](https://github.com/CodingRule/SixM/issues/14))
-- [x] Native table and native calls from client Lua. See [docs/natives.md](docs/natives.md)
+- [x] Native calls from client Lua, by id. See [docs/natives.md](docs/natives.md)
+- [x] Launcher: server list, search, console, connect. See [docs/launcher.md](docs/launcher.md)
+- [x] Server lists: a community list on GitHub Pages and a live master. See [docs/server-list.md](docs/server-list.md)
 - [x] C interface for embedding the client ([#4](https://github.com/CodingRule/SixM/issues/4)). See [docs/embedding.md](docs/embedding.md)
 - [x] 64-bit model keys in the protocol (version 2)
 - [x] Load-test bots in the headless client
-- [ ] In-game client: the ScriptHook VI plugin run and confirmed in the game. See [docs/game-integration.md](docs/game-integration.md)
+- [ ] SixM's own in-game host: loader, script thread, native calls. See [docs/game-integration.md](docs/game-integration.md)
 - [ ] Showing remote players in the world
 - [ ] Velocity and state flags read from the game
 - [ ] Pointer parameters for natives
+- [ ] Launcher builds for Linux, an installer, automatic updates
 - [ ] Delta-compressed snapshots
 - [ ] UDP transport ([#6](https://github.com/CodingRule/SixM/issues/6))
 - [ ] Entity ownership and vehicles
@@ -391,20 +400,19 @@ SixM needs two kinds of people.
 labelled [`good first issue`](https://github.com/CodingRule/SixM/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
 or [`help wanted`](https://github.com/CodingRule/SixM/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22).
 
-**Anyone who can legally run GTA VI with a script hook.** The in-game pieces are written and nobody has run them.
-Building the [ScriptHook VI plugin](integrations/scripthook-vi/README.md) and reporting what happens is the most
-useful thing anyone can do for SixM right now. See the issues labelled
-[`needs-game-copy`](https://github.com/CodingRule/SixM/issues?q=is%3Aissue+is%3Aopen+label%3Aneeds-game-copy) and
-read [docs/game-integration.md](docs/game-integration.md) first. Never post game files, keys or instructions for
-obtaining them.
+**Anyone who runs a server.** Add it to the [community server list](servers/README.md) so it shows up in every
+launcher, and say what the launcher or the server is missing.
+
+Read [docs/game-integration.md](docs/game-integration.md) before proposing anything that touches the game. Never
+post game files, keys or instructions for obtaining them.
 
 ## FAQ
 
 ### Can I play GTA 6 multiplayer with SixM today?
 
-No. SixM has a working server and a text-only test client. Since 0.3 it also has a plugin that puts the client
-inside the game, which compiles and has never been run there, and nothing draws other players yet. Nobody can play
-GTA VI multiplayer through SixM.
+No. SixM has a working server and a launcher that lists servers and joins them, but nothing of SixM runs inside
+the game. Joining a server from the launcher makes you a player on it and shows you its script output; there is no
+game window. Nobody can play GTA VI multiplayer through SixM.
 
 ### Is SixM "FiveM for GTA 6"?
 
@@ -430,8 +438,8 @@ will require your own copy of the game. SixM will never ship game files.
 ### Will my FiveM resources work?
 
 Not unmodified. The event, thread and command functions have the same names, so plain Lua logic ports easily.
-Native calls do not port: GTA VI has different natives, 16-byte entity references instead of integer handles, and
-64-bit model keys. There is no NUI.
+Native calls do not port: SixM calls natives by id with a signature the script writes, and ships no names. There
+is no NUI.
 
 ### How do I host a SixM server?
 
@@ -447,12 +455,16 @@ SixM/
   crates/
     sixm-protocol/      wire protocol and command splitting, shared by server and client
     sixm-lua/           sandboxed Lua 5.4 runtime: threads, events, commands, exports, watchdog
-    sixm-natives/       GTA VI native table, argument packing, model keys; the sixm-nativedb tool
+    sixm-natives/       game native calls: value types, argument packing, the name hash
     sixm-server/        dedicated server (library and the sixm-server binary)
     sixm-client/        headless client (library and the sixm-client binary), natives for client Lua
     sixm-client-ffi/    the client as a C library (sixm.dll / libsixm.so)
+    sixm-master/        server list: the live master and the code that reads any list
+    sixm-launcher-core/ the launcher without its window: browser, console, session
   include/sixm.h        C header of that library
-  integrations/         hosts that embed the client: a ScriptHook VI plugin (source only)
+  launcher/             the launcher app: ui/ (the window) and src-tauri/ (Tauri shell)
+  servers/              the community server list: one file per server
+  site/                 the page that publishes that list
   resources/            resources, one folder each; [brackets] are category folders
   docs/                 documentation
   assets/               logo and banner
@@ -468,11 +480,13 @@ Tests sit next to the code (`crates/*/src` and `crates/*/tests`) and run with `c
 - [Configuration (`server.cfg`)](docs/configuration.md)
 - [Hosting a server](docs/hosting.md)
 - [GTA VI integration: status and how to help](docs/game-integration.md)
+- [The launcher](docs/launcher.md)
+- [Server lists](docs/server-list.md)
 - [Game natives](docs/natives.md)
 - [Embedding the client (C interface)](docs/embedding.md)
 - [Wire protocol](docs/protocol.md)
 - [Architecture](docs/architecture.md)
-- Release notes: [v0.3.0](docs/releases/v0.3.0.md), [v0.2.0](docs/releases/v0.2.0.md)
+- Release notes: [v0.4.0](docs/releases/v0.4.0.md), [v0.3.0](docs/releases/v0.3.0.md), [v0.2.0](docs/releases/v0.2.0.md)
 
 ## Contributing
 
@@ -486,16 +500,15 @@ Take-Two Interactive, or Cfx.re / FiveM**.
 
 - All code in this repository is original. It is inspired by the developer experience of FiveM and is not derived
   from Cfx.re or FiveM source code.
-- The native table and model catalog in `crates/sixm-natives/data/` are **not** original and **not** MIT. They are
-  adapted from the ScriptHook VI NativeDB under CC BY 4.0, with two entries from gta6master (MIT). They hold names,
-  types and ids that those projects published, and no addresses. See [NOTICE.md](NOTICE.md).
+- SixM is not built on other GTA VI projects. It contains no script hook, loader, native database or model list
+  from one. (Version 0.3 carried a third-party native table and a plugin for a third-party hook; both were removed
+  in 0.4.)
 - Grand Theft Auto, GTA, Rockstar Games, Take-Two, FiveM and all related names and marks are trademarks of their
   respective owners. They are used here only to describe what this project is and is not.
 - This repository contains no game code, game files, keys or assets, and contributions that include any will be
   rejected.
-- SixM does not launch or modify any game. The embeddable client and the plugin source are loaded by other
-  software that does; using them requires a legitimate copy of the game, and SixM ships no built plugin.
-- SixM never calls the game's `NETWORK` natives and must not be used to reach Rockstar's or Xbox's online services.
+- SixM does not launch or modify any game.
+- SixM must not be used to reach Rockstar's or Xbox's online services.
 
 ## License
 
