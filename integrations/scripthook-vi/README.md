@@ -5,9 +5,9 @@ inside the game. It is the first in-game client SixM has, and it is a starting p
 
 > [!WARNING]
 > **Nobody has run this in a game yet.** It compiles without warnings against ScriptHook VI's SDK (ABI 1.10) and
-> links against `sixm.dll`. The library it drives is tested end to end (`cargo test -p sixm-client-ffi`), but this
-> file has only ever been compiled. If you own the game and try it, please report what happens in
-> [#2](https://github.com/CodingRule/SixM/issues/2).
+> runs end to end in ScriptHook VI's offline simulator against a real SixM server (see
+> [Tested in the simulator](#tested-in-the-simulator)). The simulator has no game in it. If you can run the game
+> and try the plugin there, please report what happens in [#2](https://github.com/CodingRule/SixM/issues/2).
 
 ## What it does
 
@@ -18,6 +18,30 @@ Once per frame, on the game's script thread:
 2. It pumps the client. That runs the server's client-side Lua, so a resource that calls
    `Natives.SET_CLOCK_TIME(12, 0, 0, false)` reaches the game through ScriptHook VI's invoker.
 3. It writes players joining and leaving, script output and script errors to ScriptHook VI's log.
+
+## Tested in the simulator
+
+ScriptHook VI ships `shvi_sim`, which loads a plugin with no game and answers every native with zeros. On
+2026-12-09 the plugin was run in it, built from ScriptHook VI's sources with MSVC, against a release build of
+`sixm-server` on the same machine:
+
+| Check | Simulator used | Result |
+|---|---|---|
+| The plugin loads, registers its script and reads its configuration | Unmodified | ✅ |
+| It joins the server and appears in `/players.json` | Test variant | ✅ |
+| A server-sent client script calls natives through the plugin and gets typed results back | Test variant | ✅ |
+| The server sees the player's position and heading change as the stand-in player moves | Test variant | ✅ |
+| A `NETWORK` native and a raw native id are refused before reaching the host | Test variant | ✅ |
+| A native the build does not have is a script error, and the plugin keeps running | Test variant | ✅ |
+| When the online guard latches, the scripts stop and no more natives are called | Test variant | ✅ |
+| Unloading the plugin leaves the server | Test variant | ✅ |
+
+The test variant is the same simulator with two local changes that are not in SixM or in ScriptHook VI: frames
+take real time (the unmodified one runs them back to back, faster than a connection can open), and seven natives
+return stand-in values (a player reference, a position that moves, a heading, a model key, a clock).
+
+What this does not show: that ScriptHook VI's real core loads the plugin, that the real natives answer the way the
+NativeDB says, or anything about performance in the game.
 
 ## What it does not do
 

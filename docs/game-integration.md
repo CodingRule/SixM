@@ -15,7 +15,7 @@ Status as of 2026-12-09.
 | Native table and model keys ([natives.md](natives.md)) | ✅ In SixM. 2,204 named natives for build 1.0.2.1, 2,012 of them callable from scripts |
 | Native calls from client Lua | ✅ Works against a stand-in for the game (tests). Not run in the game |
 | C interface for embedding the client ([embedding.md](embedding.md)) | ✅ Works, tested from Rust and from C. Not run in the game |
-| [ScriptHook VI plugin](../integrations/scripthook-vi/README.md) | ⚠️ Compiles and links. **Never run in the game** |
+| [ScriptHook VI plugin](../integrations/scripthook-vi/README.md) | ⚠️ Runs end to end in ScriptHook VI's offline simulator against a real server. **Never run in the game** |
 | Showing other players in the world | ❌ Not started |
 | GTA VI on PC | ❌ No PC release. See [the runtime problem](#the-runtime-problem) |
 

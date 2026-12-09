@@ -5,8 +5,9 @@
  * the GPL. See README.md in this folder.
  *
  * STATUS: EXPERIMENTAL AND NEVER RUN IN A GAME. It compiles against
- * ScriptHook VI SDK ABI 1.10 and links; nobody has loaded it yet. Expect to
- * debug it.
+ * ScriptHook VI SDK ABI 1.10 and runs end to end in ScriptHook VI's offline
+ * simulator against a real SixM server. Nobody has loaded it in the game.
+ * Expect to debug it.
  *
  * What it does, once per frame on the game's script thread:
  *   1. reads the local player's position, heading and model with natives and
@@ -237,7 +238,11 @@ static void script_main(void* user) {
     for (;;) {
         sixm_entity_state state;
         int status;
-        /* The guard has latched: leave the server and stop for the session. */
+        /* shvi_plugin_unload ran while this script was waiting. */
+        if (!g_client) return;
+        /* The guard has latched: leave the server and stop for the session. (A host that kills every
+           script when it latches never gets here; then nothing pumps the client again, so no script
+           and no native runs, and the server drops the silent connection.) */
         if (g_api->is_blocked()) break;
 
         status = sixm_client_status(g_client);
@@ -260,6 +265,15 @@ static void script_main(void* user) {
 
     sixm_client_destroy(g_client);
     g_client = NULL;
+}
+
+/* The host is removing the plugin: leave the server now rather than letting the connection time out.
+   Hosts call this between frames, from the thread that runs them, so the script is not inside a pump. */
+SHVI_PLUGIN_EXPORT void shvi_plugin_unload(void) {
+    if (g_client) {
+        sixm_client_destroy(g_client);
+        g_client = NULL;
+    }
 }
 
 SHVI_PLUGIN_EXPORT int shvi_plugin_load(const shvi_api* api) {
