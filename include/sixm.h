@@ -161,7 +161,9 @@ int32_t  sixm_client_ping(const sixm_client* client);     /* milliseconds, -1 wh
    SIXM_E_INVALID_ARG for a state holding NaN or infinity. */
 int sixm_client_set_state(sixm_client* client, const sixm_entity_state* state);
 
-/* Copy up to `capacity` other players to `out`; returns how many there are. */
+/* Copy up to `capacity` other players to `out`; returns how many there are.
+   States are smoothed for drawing: two server ticks in the past, blended between
+   snapshots, carried along their velocity for up to 250 ms when one is late. */
 size_t sixm_client_players(const sixm_client* client, sixm_player* out, size_t capacity);
 
 /* Events. `args_json` is a JSON array such as "[1, \"two\"]", or NULL for none.

@@ -22,7 +22,10 @@ use sixm_protocol::{
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
+use crate::smooth::{Timeline, Track};
+
 pub mod game;
+mod smooth;
 
 pub use game::GameBridge;
 pub use sixm_protocol::{flags, EntityState, DEFAULT_PORT, PROTOCOL_VERSION};
@@ -80,7 +83,8 @@ pub trait ClientListener {
 pub struct RemotePlayer {
     pub id: u16,
     pub name: String,
-    /// `None` while the player is out of streaming range.
+    /// The latest snapshot, as received. `None` while the player is out of
+    /// streaming range. To draw the player, use [`Client::smoothed_state`].
     pub state: Option<EntityState>,
 }
 
@@ -100,6 +104,9 @@ struct Inner {
     torn_down: Cell<bool>,
     kick_reason: RefCell<Option<String>>,
     players: RefCell<BTreeMap<u16, RemotePlayer>>,
+    timeline: RefCell<Timeline>,
+    /// Recent snapshots of each streamed remote player, for smoothing.
+    tracks: RefCell<BTreeMap<u16, Track>>,
     runtimes: RefCell<Vec<(String, Rc<LuaRuntime>)>>,
     convars: RefCell<BTreeMap<String, String>>,
     outgoing: mpsc::UnboundedSender<Message>,
@@ -195,6 +202,8 @@ impl Client {
             torn_down: Cell::new(false),
             kick_reason: RefCell::new(None),
             players: RefCell::new(BTreeMap::new()),
+            timeline: RefCell::new(Timeline::default()),
+            tracks: RefCell::new(BTreeMap::new()),
             runtimes: RefCell::new(Vec::new()),
             convars: RefCell::new(BTreeMap::new()),
             outgoing,
@@ -309,6 +318,14 @@ impl Client {
 
     pub fn player(&self, id: u16) -> Option<RemotePlayer> {
         self.inner.players.borrow().get(&id).cloned()
+    }
+
+    /// Where to draw a remote player now: shown two ticks in the past,
+    /// blended between snapshots, and carried along its velocity for up to
+    /// 250 ms when a snapshot is late. `None` while the player is out of
+    /// streaming range.
+    pub fn smoothed_state(&self, id: u16) -> Option<EntityState> {
+        self.inner.smoothed(id)
     }
 
     // ---- local state ----------------------------------------------------
@@ -469,6 +486,7 @@ impl Client {
                 let Some(player) = inner.players.borrow_mut().remove(&id) else {
                     return;
                 };
+                inner.tracks.borrow_mut().remove(&id);
                 inner.listener.player_left(id, &player.name, &reason);
                 let args = [Json::from(id), Json::from(player.name), Json::from(reason)];
                 self.trigger_event("playerLeft", &args, i64::from(id), false);
@@ -489,10 +507,16 @@ impl Client {
     }
 
     fn on_binary(&self, data: &[u8]) {
-        let Some((_tick, entities)) = decode_snapshot(data) else {
+        let Some((tick, entities)) = decode_snapshot(data) else {
             return;
         };
-        let mut players = self.inner.players.borrow_mut();
+        let inner = &self.inner;
+        let time = inner
+            .timeline
+            .borrow_mut()
+            .on_snapshot(tick, inner.local_ms(), inner.tick_ms());
+        let mut players = inner.players.borrow_mut();
+        let mut tracks = inner.tracks.borrow_mut();
         // Anyone missing from the snapshot is out of streaming range.
         for player in players.values_mut() {
             player.state = None;
@@ -500,8 +524,11 @@ impl Client {
         for (id, state) in entities {
             if let Some(player) = players.get_mut(&id) {
                 player.state = Some(state);
+                tracks.entry(id).or_default().push(time, state);
             }
         }
+        // A player who comes back into range starts afresh instead of sliding across the gap.
+        tracks.retain(|id, _| players.get(id).is_some_and(|p| p.state.is_some()));
     }
 
     fn tick(&self) {
@@ -657,14 +684,33 @@ fn coords(lua: &Lua, state: Option<EntityState>) -> mlua::Result<Value> {
 }
 
 impl Inner {
-    /// The state of a player as this client sees it: its own, or a streamed remote one.
+    /// The state of a player as this client sees it: its own, or a streamed
+    /// remote one, smoothed.
     fn state_of(&self, id: Option<u16>) -> Option<EntityState> {
         let id = id?;
         if id == self.id.get() {
             Some(self.state.get())
         } else {
-            self.players.borrow().get(&id).and_then(|p| p.state)
+            self.smoothed(id)
         }
+    }
+
+    fn smoothed(&self, id: u16) -> Option<EntityState> {
+        let time = self
+            .timeline
+            .borrow()
+            .render_time(self.local_ms(), self.tick_ms())?;
+        self.tracks.borrow().get(&id)?.sample(time)
+    }
+
+    /// Milliseconds on this client's own steady clock.
+    fn local_ms(&self) -> f64 {
+        self.started_at.elapsed().as_secs_f64() * 1000.0
+    }
+
+    /// Milliseconds between two server ticks.
+    fn tick_ms(&self) -> f64 {
+        1000.0 / f64::from(self.tick_rate.get())
     }
 }
 

@@ -525,6 +525,7 @@ pub unsafe extern "C" fn sixm_client_set_state(
 
 /// Copy the other players into `out` (up to `capacity` entries) and return
 /// how many there are in total, which may be more than `capacity`.
+/// States are smoothed for drawing: see `Client::smoothed_state`.
 ///
 /// # Safety
 /// `client` as above; `out` is null or valid for `capacity` entries.
@@ -541,7 +542,11 @@ pub unsafe extern "C" fn sixm_client_players(
     let players = connection.players();
     if !out.is_null() {
         for (index, player) in players.iter().take(capacity).enumerate() {
-            let state = player.state.unwrap_or_default();
+            // Smoothed for drawing; the raw snapshot only if smoothing has nothing yet.
+            let state = player
+                .state
+                .map(|raw| connection.smoothed_state(player.id).unwrap_or(raw))
+                .unwrap_or_default();
             let mut name = [0 as c_char; 64];
             // Cut on a character boundary so the host always gets valid UTF-8.
             let mut end = player.name.len().min(name.len() - 1);
