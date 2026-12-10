@@ -144,8 +144,10 @@ The server executable includes SQLite; there is nothing to install. A server bui
 
 ## Resources
 
-Each `ensure` line starts one resource, in the order written. Order matters when resources depend on each other:
-start the one that provides exports first.
+Each `ensure` line starts one resource, in the order written. A resource whose manifest names a `dependency`
+starts that dependency first, so `ensure shop` alone also starts `bank` when `shop` needs it
+([resources.md](resources.md#dependencies)). Without one, order is up to you: start the one that provides exports
+first.
 
 ```cfg
 ensure bank

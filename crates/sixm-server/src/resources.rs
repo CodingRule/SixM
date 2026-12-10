@@ -21,7 +21,7 @@ use crate::db::{
     Database, Job, Outcome, Reply, SqlValue, Statement, MAX_PARAMETERS, MAX_TRANSACTION_STATEMENTS,
 };
 use crate::logger::Logger;
-use crate::manifest::{parse_manifest, MANIFEST_FILE};
+use crate::manifest::{parse_manifest, Manifest, MANIFEST_FILE};
 
 const MAX_SCAN_DEPTH: usize = 4;
 const MAX_COMMAND_LENGTH: usize = 512;
@@ -33,6 +33,8 @@ pub type Builtin = Rc<dyn Fn(&[String], &str)>;
 
 struct Resource {
     name: String,
+    /// What its manifest names with `dependency`; all of them run while it does.
+    dependencies: Vec<String>,
     runtime: LuaRuntime,
     client_scripts: Vec<ClientScript>,
     db: Rc<DbClient>,
@@ -119,20 +121,40 @@ impl ResourceManager {
         self.inner.scan()
     }
 
-    /// Returns whether the resource is running afterwards.
+    /// Start a resource, and first the resources it depends on. Returns
+    /// whether it is running afterwards.
     pub fn start(&self, name: &str) -> bool {
-        Inner::start(&self.inner, name)
+        Inner::start(&self.inner, name, &mut Vec::new())
     }
 
+    /// Stop a resource, and first the running resources that depend on it.
+    /// Returns whether it was running.
     pub fn stop(&self, name: &str) -> bool {
+        if self.inner.find(name).is_none() {
+            return false;
+        }
+        for dependent in self.inner.dependents_of(name).iter().rev() {
+            self.inner
+                .log
+                .info(format!("stopping {dependent}, which needs {name}"));
+            self.inner.stop(dependent);
+        }
         self.inner.stop(name)
     }
 
-    /// Stop, look at the disk again, and start.
+    /// Stop, look at the disk again, and start. The running resources that
+    /// depend on it are stopped first and started again after it.
     pub fn restart(&self, name: &str) -> bool {
-        self.inner.stop(name);
+        let dependents = self.inner.dependents_of(name);
+        self.stop(name);
         self.inner.scan();
-        Inner::start(&self.inner, name)
+        let started = self.start(name);
+        if started {
+            for dependent in &dependents {
+                self.start(dependent);
+            }
+        }
+        started
     }
 
     pub fn stop_all(&self) {
@@ -197,6 +219,12 @@ impl ResourceManager {
     }
 }
 
+fn read_manifest(name: &str, dir: &Path) -> Result<Manifest, String> {
+    let text = std::fs::read_to_string(dir.join(MANIFEST_FILE))
+        .map_err(|e| format!("{MANIFEST_FILE}: {e}"))?;
+    parse_manifest(&text, &format!("@{name}/{MANIFEST_FILE}"))
+}
+
 impl Inner {
     fn find(&self, name: &str) -> Option<Rc<Resource>> {
         self.running
@@ -255,9 +283,36 @@ impl Inner {
         }
     }
 
-    fn start(this: &Rc<Inner>, name: &str) -> bool {
+    /// The running resources that need `name`, directly or through another,
+    /// in start order.
+    fn dependents_of(&self, name: &str) -> Vec<String> {
+        let mut needed = vec![name.to_string()];
+        let mut dependents = Vec::new();
+        // A resource starts after everything it needs, so one pass in start
+        // order finds the whole chain.
+        for resource in self.running.borrow().iter() {
+            if resource.dependencies.iter().any(|d| needed.contains(d)) {
+                needed.push(resource.name.clone());
+                dependents.push(resource.name.clone());
+            }
+        }
+        dependents
+    }
+
+    /// `starting` holds the resources whose dependencies are being started,
+    /// to tell a cycle from a resource needed twice.
+    fn start(this: &Rc<Inner>, name: &str, starting: &mut Vec<String>) -> bool {
         if this.find(name).is_some() {
             return true;
+        }
+        if starting.iter().any(|s| s == name) {
+            let mut cycle = starting.clone();
+            cycle.push(name.to_string());
+            this.log.error(format!(
+                "cannot start \"{name}\": its dependencies go round in a circle ({})",
+                cycle.join(" -> ")
+            ));
+            return false;
         }
         let Some(dir) = this.available.borrow().get(name).cloned() else {
             this.log.error(format!(
@@ -266,7 +321,28 @@ impl Inner {
             ));
             return false;
         };
-        let resource = match Inner::load(this, name, &dir) {
+        let manifest = match read_manifest(name, &dir) {
+            Ok(manifest) => manifest,
+            Err(message) => {
+                this.log
+                    .error(format!("cannot start \"{name}\": {message}"));
+                return false;
+            }
+        };
+        starting.push(name.to_string());
+        let missing = manifest
+            .dependencies
+            .iter()
+            .find(|dependency| !Inner::start(this, dependency, starting))
+            .cloned();
+        starting.pop();
+        if let Some(dependency) = missing {
+            this.log.error(format!(
+                "cannot start \"{name}\": it needs \"{dependency}\", which did not start"
+            ));
+            return false;
+        }
+        let resource = match Inner::load(this, name, &dir, manifest) {
             Ok(resource) => resource,
             Err(message) => {
                 this.log
@@ -285,11 +361,12 @@ impl Inner {
         true
     }
 
-    fn load(this: &Rc<Inner>, name: &str, dir: &Path) -> Result<Rc<Resource>, String> {
-        let text = std::fs::read_to_string(dir.join(MANIFEST_FILE))
-            .map_err(|e| format!("{MANIFEST_FILE}: {e}"))?;
-        let manifest = parse_manifest(&text, &format!("@{name}/{MANIFEST_FILE}"))?;
-
+    fn load(
+        this: &Rc<Inner>,
+        name: &str,
+        dir: &Path,
+        manifest: Manifest,
+    ) -> Result<Rc<Resource>, String> {
         // Scripts are read up front so a missing file fails the start cleanly.
         let read = |rel: &String| -> Result<ClientScript, String> {
             let code = std::fs::read_to_string(dir.join(rel))
@@ -325,6 +402,7 @@ impl Inner {
 
         let resource = Rc::new(Resource {
             name: name.to_string(),
+            dependencies: manifest.dependencies,
             runtime,
             client_scripts,
             db,
@@ -358,6 +436,8 @@ impl Inner {
     }
 
     /// Tell the server what joining clients should run and what `/info.json` lists.
+    /// Clients run them in this order, which is start order: a resource's
+    /// dependencies before it.
     fn sync_server(&self) {
         let running = self.snapshot();
         self.server

@@ -174,8 +174,8 @@ Type these in the server console:
 | `unban <identifier>` | Lift a ban |
 | `banlist` | List the bans |
 | `resources` | List resources and whether they are started |
-| `start <resource>`, `stop <resource>` | Start or stop a resource |
-| `restart <resource>`, `ensure <resource>` | Stop the resource if it is running, reread its files from disk and start it |
+| `start <resource>`, `stop <resource>` | Start or stop a resource. `start` starts its dependencies first; `stop` first stops the resources that depend on it |
+| `restart <resource>`, `ensure <resource>` | Stop the resource if it is running, reread its files from disk and start it. Running resources that depend on it are stopped and started again with it |
 | `refresh` | Look for new resource folders |
 | `quit` | Stop the server and disconnect everyone |
 
