@@ -262,9 +262,10 @@ both.
 
 ## Limits to know before going public
 
-- **No accounts and no bans.** A player's only identifier is their IP address, names are not unique, and `kick` does
-  not stop someone from rejoining ([#9](https://github.com/CodingRule/SixM/issues/9)). A resource can refuse
-  connections in `playerConnecting`.
+- **No accounts, and bans follow an address.** A player's only identifier is their IP address and names are not
+  unique. `ban` keeps an address out across restarts, but someone on a shared or changing address can be caught by
+  another's ban or get past their own; an identity that survives an IP change is still to come
+  ([#9](https://github.com/CodingRule/SixM/issues/9)). A resource can refuse connections in `playerConnecting`.
 - **One database, shared by all resources.** There are no per-resource permissions, and statements run one at a
   time: a slow statement makes the other resources' statements wait, up to `sql_timeout`.
 - **No server list.** Players need your address.
