@@ -10,8 +10,9 @@ use serde_json::Value;
 
 pub mod command;
 
-/// 2: `EntityState::model` widened to 64 bits (GTA VI model keys are 64-bit).
-pub const PROTOCOL_VERSION: u32 = 2;
+/// 3: snapshot entries carry only the fields that changed since the previous
+/// snapshot sent to the same client ([`encode_snapshot`]).
+pub const PROTOCOL_VERSION: u32 = 3;
 pub const DEFAULT_PORT: u16 = 30120;
 
 pub const MAX_NAME_LENGTH: usize = 32;
@@ -55,7 +56,27 @@ pub mod flags {
 pub const STATE_SIZE: usize = 12 + 4 + 12 + 8 + 2;
 const STATE_HEADER: usize = 1 + 4; // type + seq
 const SNAPSHOT_HEADER: usize = 1 + 4 + 2; // type + tick + count
-const SNAPSHOT_ENTRY: usize = 2 + STATE_SIZE; // id + state
+
+/// Which fields a snapshot entry carries: one bit each, in this order in the
+/// entry after its id and this mask.
+pub mod fields {
+    /// `x`, `y`, `z`: 12 bytes.
+    pub const POSITION: u8 = 1 << 0;
+    /// `heading`: 4 bytes.
+    pub const HEADING: u8 = 1 << 1;
+    /// `vx`, `vy`, `vz`: 12 bytes.
+    pub const VELOCITY: u8 = 1 << 2;
+    /// `model`: 8 bytes.
+    pub const MODEL: u8 = 1 << 3;
+    /// `flags`: 2 bytes.
+    pub const FLAGS: u8 = 1 << 4;
+    /// Every field: an entity the client has no state for yet.
+    pub const ALL: u8 = POSITION | HEADING | VELOCITY | MODEL | FLAGS;
+}
+
+/// What the client last received for each entity: the baseline the next
+/// snapshot to it is written against. Ids absent from it are new to it.
+pub type Baseline = std::collections::HashMap<u16, EntityState>;
 
 /// What is synchronised for one player.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -141,40 +162,134 @@ pub fn decode_state(buf: &[u8]) -> Option<(u32, EntityState)> {
     state.is_sane().then_some((seq, state))
 }
 
-/// server -> client.
-pub fn encode_snapshot<'a, I>(tick: u32, entities: I) -> Vec<u8>
+/// The fields of `now` that differ from `before`, bit for bit (a float that
+/// went from 0.0 to -0.0 counts as changed).
+fn changed(before: &EntityState, now: &EntityState) -> u8 {
+    let same = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits());
+    let mut mask = 0;
+    if !same(&[before.x, before.y, before.z], &[now.x, now.y, now.z]) {
+        mask |= fields::POSITION;
+    }
+    if before.heading.to_bits() != now.heading.to_bits() {
+        mask |= fields::HEADING;
+    }
+    if !same(
+        &[before.vx, before.vy, before.vz],
+        &[now.vx, now.vy, now.vz],
+    ) {
+        mask |= fields::VELOCITY;
+    }
+    if before.model != now.model {
+        mask |= fields::MODEL;
+    }
+    if before.flags != now.flags {
+        mask |= fields::FLAGS;
+    }
+    mask
+}
+
+/// server -> client. Each entry carries the fields that changed since
+/// `baseline` (all of them for an id not in it), so a player standing still
+/// costs 3 bytes instead of 40. The receiver needs the same baseline: what
+/// the server last sent it, in order, which a WebSocket guarantees. Make the
+/// entities the baseline once the frame is on its way, not before.
+pub fn encode_snapshot<'a, I>(tick: u32, entities: I, baseline: &Baseline) -> Vec<u8>
 where
     I: IntoIterator<Item = (u16, &'a EntityState)>,
 {
-    let mut out = Vec::with_capacity(SNAPSHOT_HEADER + 8 * SNAPSHOT_ENTRY);
+    let mut out = Vec::with_capacity(SNAPSHOT_HEADER + 8 * (3 + STATE_SIZE));
     out.push(bin::SNAPSHOT);
     out.extend_from_slice(&tick.to_le_bytes());
     out.extend_from_slice(&[0, 0]);
     let mut count: u16 = 0;
-    for (id, state) in entities {
+    for (id, s) in entities {
+        let mask = baseline
+            .get(&id)
+            .map_or(fields::ALL, |before| changed(before, s));
         out.extend_from_slice(&id.to_le_bytes());
-        state.write(&mut out);
+        out.push(mask);
+        let mut floats = |values: &[f32]| {
+            for f in values {
+                out.extend_from_slice(&f.to_le_bytes());
+            }
+        };
+        if mask & fields::POSITION != 0 {
+            floats(&[s.x, s.y, s.z]);
+        }
+        if mask & fields::HEADING != 0 {
+            floats(&[s.heading]);
+        }
+        if mask & fields::VELOCITY != 0 {
+            floats(&[s.vx, s.vy, s.vz]);
+        }
+        if mask & fields::MODEL != 0 {
+            out.extend_from_slice(&s.model.to_le_bytes());
+        }
+        if mask & fields::FLAGS != 0 {
+            out.extend_from_slice(&s.flags.to_le_bytes());
+        }
         count += 1;
     }
     out[5..7].copy_from_slice(&count.to_le_bytes());
     out
 }
 
-/// `None` when the frame is malformed.
-pub fn decode_snapshot(buf: &[u8]) -> Option<(u32, Vec<(u16, EntityState)>)> {
+/// Reads a snapshot written against `baseline` (what this client decoded
+/// from the previous one). Gives the full state of every entity in it; they
+/// are the baseline for the next one. `None` when the frame is malformed:
+/// wrong type or length, unknown field bits, an entry that leaves fields out
+/// for an id not in `baseline`, the same id twice, or a non-finite number.
+pub fn decode_snapshot(buf: &[u8], baseline: &Baseline) -> Option<(u32, Vec<(u16, EntityState)>)> {
     if buf.len() < SNAPSHOT_HEADER || buf[0] != bin::SNAPSHOT {
         return None;
     }
     let tick = u32::from_le_bytes([buf[1], buf[2], buf[3], buf[4]]);
     let count = u16::from_le_bytes([buf[5], buf[6]]) as usize;
-    if buf.len() != SNAPSHOT_HEADER + count * SNAPSHOT_ENTRY {
-        return None;
+    let mut at = SNAPSHOT_HEADER;
+    let mut take = |n: usize| -> Option<&[u8]> {
+        let bytes = buf.get(at..at + n)?;
+        at += n;
+        Some(bytes)
+    };
+    let mut entities: Vec<(u16, EntityState)> = Vec::with_capacity(count.min(1024));
+    let mut seen = std::collections::HashSet::with_capacity(count.min(1024));
+    for _ in 0..count {
+        let id = take(2).map(|b| u16::from_le_bytes([b[0], b[1]]))?;
+        let mask = take(1)?[0];
+        if mask & !fields::ALL != 0 || !seen.insert(id) {
+            return None;
+        }
+        let mut s = if mask == fields::ALL {
+            EntityState::default()
+        } else {
+            *baseline.get(&id)?
+        };
+        let f = |b: &[u8], o: usize| f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+        if mask & fields::POSITION != 0 {
+            let b = take(12)?;
+            (s.x, s.y, s.z) = (f(b, 0), f(b, 4), f(b, 8));
+        }
+        if mask & fields::HEADING != 0 {
+            s.heading = f(take(4)?, 0);
+        }
+        if mask & fields::VELOCITY != 0 {
+            let b = take(12)?;
+            (s.vx, s.vy, s.vz) = (f(b, 0), f(b, 4), f(b, 8));
+        }
+        if mask & fields::MODEL != 0 {
+            let b = take(8)?;
+            s.model = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+        }
+        if mask & fields::FLAGS != 0 {
+            let b = take(2)?;
+            s.flags = u16::from_le_bytes([b[0], b[1]]);
+        }
+        if !s.is_sane() {
+            return None;
+        }
+        entities.push((id, s));
     }
-    let entities = buf[SNAPSHOT_HEADER..]
-        .chunks_exact(SNAPSHOT_ENTRY)
-        .map(|e| (u16::from_le_bytes([e[0], e[1]]), EntityState::read(&e[2..])))
-        .collect();
-    Some((tick, entities))
+    (at == buf.len()).then_some((tick, entities))
 }
 
 /// One entry of the player list in a `welcome`.
@@ -368,17 +483,113 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_round_trips() {
+    fn a_first_snapshot_carries_every_field_and_round_trips() {
         let a = sample();
         let b = EntityState {
             x: 9.0,
             ..Default::default()
         };
-        let buf = encode_snapshot(42, [(1u16, &a), (65535u16, &b)]);
-        assert_eq!(buf.len(), 7 + 2 * 40);
-        assert_eq!(decode_snapshot(&buf), Some((42, vec![(1, a), (65535, b)])));
-        assert_eq!(decode_snapshot(&encode_snapshot(3, [])), Some((3, vec![])));
-        assert!(decode_snapshot(&buf[..buf.len() - 1]).is_none());
+        let none = Baseline::new();
+        let buf = encode_snapshot(42, [(1u16, &a), (65535u16, &b)], &none);
+        // Header, then per entry an id, a mask and the 38 bytes of a full state.
+        assert_eq!(buf.len(), 7 + 2 * (2 + 1 + 38));
+        assert_eq!(buf[9], fields::ALL);
+        assert_eq!(
+            decode_snapshot(&buf, &none),
+            Some((42, vec![(1, a), (65535, b)]))
+        );
+        assert_eq!(
+            decode_snapshot(&encode_snapshot(3, [], &none), &none),
+            Some((3, vec![]))
+        );
+        assert!(decode_snapshot(&buf[..buf.len() - 1], &none).is_none());
+    }
+
+    #[test]
+    fn later_snapshots_carry_only_what_changed() {
+        let still = sample();
+        let walking = EntityState {
+            x: 1.0,
+            vx: 1.5,
+            ..sample()
+        };
+        let baseline: Baseline = [(1, still), (2, walking)].into_iter().collect();
+        let moved = EntityState {
+            x: 1.075,
+            ..walking
+        };
+        let buf = encode_snapshot(43, [(1, &still), (2, &moved)], &baseline);
+        // Player 1 stood still: id and an empty mask. Player 2 only moved.
+        assert_eq!(buf.len(), 7 + 3 + (3 + 12));
+        assert_eq!(buf[9], 0);
+        assert_eq!(buf[12], fields::POSITION);
+        assert_eq!(
+            decode_snapshot(&buf, &baseline),
+            Some((43, vec![(1, still), (2, moved)]))
+        );
+        // Each field on its own, and two at once.
+        for (change, mask) in [
+            (
+                EntityState {
+                    heading: 1.0,
+                    ..still
+                },
+                fields::HEADING,
+            ),
+            (EntityState { vz: -2.0, ..still }, fields::VELOCITY),
+            (EntityState { model: 7, ..still }, fields::MODEL),
+            (
+                EntityState {
+                    flags: crate::flags::DEAD,
+                    ..still
+                },
+                fields::FLAGS,
+            ),
+            (
+                EntityState {
+                    y: 0.5,
+                    flags: 0,
+                    ..still
+                },
+                fields::POSITION | fields::FLAGS,
+            ),
+        ] {
+            let buf = encode_snapshot(1, [(1, &change)], &baseline);
+            assert_eq!(buf[9], mask);
+            assert_eq!(
+                decode_snapshot(&buf, &baseline),
+                Some((1, vec![(1, change)]))
+            );
+        }
+    }
+
+    #[test]
+    fn a_snapshot_that_does_not_fit_its_baseline_is_malformed() {
+        let still = sample();
+        let baseline: Baseline = [(1, still)].into_iter().collect();
+        let delta = encode_snapshot(1, [(1, &still)], &baseline);
+        // A partial entry for an id the decoder has no state for.
+        assert!(decode_snapshot(&delta, &Baseline::new()).is_none());
+        // Unknown field bits.
+        let mut bad = delta.clone();
+        bad[9] = 0x20;
+        assert!(decode_snapshot(&bad, &baseline).is_none());
+        // Trailing bytes, and the same id twice.
+        let mut long = delta.clone();
+        long.push(0);
+        assert!(decode_snapshot(&long, &baseline).is_none());
+        let twice = encode_snapshot(1, [(1, &still), (1, &still)], &baseline);
+        assert!(decode_snapshot(&twice, &baseline).is_none());
+        // A non-finite number.
+        let nan = EntityState {
+            z: f32::NAN,
+            ..still
+        };
+        assert!(decode_snapshot(
+            &encode_snapshot(1, [(1, &nan)], &Baseline::new()),
+            &Baseline::new()
+        )
+        .is_none());
     }
 
     #[test]
@@ -391,7 +602,7 @@ mod tests {
         };
         assert_eq!(
             hello.encode(),
-            r#"{"t":"hello","proto":2,"name":"Alice","build":"x"}"#
+            r#"{"t":"hello","proto":3,"name":"Alice","build":"x"}"#
         );
         let welcome = Msg::Welcome {
             id: 2,

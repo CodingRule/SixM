@@ -30,8 +30,8 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::Serialize;
 use serde_json::Value;
 use sixm_protocol::{
-    decode_state, encode_snapshot, sanitize_name, ClientResource, EntityState, Msg, DEFAULT_PORT,
-    MAX_EVENT_NAME_LENGTH, MAX_JSON_FRAME, PROTOCOL_VERSION,
+    decode_state, encode_snapshot, sanitize_name, Baseline, ClientResource, EntityState, Msg,
+    DEFAULT_PORT, MAX_EVENT_NAME_LENGTH, MAX_JSON_FRAME, PROTOCOL_VERSION,
 };
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot, watch, Notify};
@@ -688,7 +688,9 @@ struct Player {
     last_strike_at: Instant,
     last_seen: Instant,
     ping_sent_at: Option<Instant>,
-    last_snapshot_count: usize,
+    /// What the last snapshot queued to this player held: the next one is
+    /// written against it.
+    baseline: Baseline,
     event_bucket: TokenBucket,
     state_bucket: TokenBucket,
 }
@@ -1208,7 +1210,7 @@ impl Inner {
                     last_strike_at: now,
                     last_seen: now,
                     ping_sent_at: None,
-                    last_snapshot_count: 0,
+                    baseline: Baseline::new(),
                     event_bucket: TokenBucket::new(self.limits.event_rate, self.limits.event_burst),
                     state_bucket: TokenBucket::new(self.limits.state_rate, self.limits.state_rate),
                 };
@@ -1433,16 +1435,18 @@ impl Inner {
                     },
                 ));
             }
-            if entities.is_empty() && p.last_snapshot_count == 0 {
+            if entities.is_empty() && p.baseline.is_empty() {
                 continue;
             }
             // A client that is not keeping up gets fewer snapshots, not a longer queue.
             if p.conn.queued.get() > SNAPSHOT_BACKLOG_LIMIT {
                 continue;
             }
-            let frame = encode_snapshot(tick as u32, entities.iter().copied());
+            // Skipped snapshots (above) leave the baseline as it was: the
+            // client still holds the last one it was sent.
+            let frame = encode_snapshot(tick as u32, entities.iter().copied(), &p.baseline);
             if p.conn.enqueue(Message::Binary(frame.into())).is_ok() {
-                p.last_snapshot_count = entities.len();
+                p.baseline = entities.iter().map(|(id, s)| (*id, **s)).collect();
             }
         }
     }

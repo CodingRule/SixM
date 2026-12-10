@@ -385,11 +385,11 @@ framework layer to call into.
 - [x] C interface for embedding the client ([#4](https://github.com/CodingRule/SixM/issues/4)). See [docs/embedding.md](docs/embedding.md)
 - [x] 64-bit model keys in the protocol (version 2)
 - [x] Load-test bots in the headless client
+- [x] Delta-compressed snapshots, protocol version 3 ([#18](https://github.com/CodingRule/SixM/issues/18)). See [docs/protocol.md](docs/protocol.md)
 - [ ] SixM's own in-game host: loader, script thread, native calls. See [docs/game-integration.md](docs/game-integration.md)
 - [ ] Showing remote players in the world
 - [ ] Velocity and state flags read from the game
 - [ ] Launcher builds for Linux, an installer, automatic updates
-- [ ] Delta-compressed snapshots
 - [ ] UDP transport ([#6](https://github.com/CodingRule/SixM/issues/6))
 - [ ] Entity ownership and vehicles
 - [ ] Server-authoritative validation

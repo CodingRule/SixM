@@ -17,7 +17,7 @@ use sixm_lua::mlua::{self, Lua, Value, Variadic};
 use sixm_lua::{lua_to_json, Host, LuaRuntime, Side};
 use sixm_protocol::command::split_command;
 use sixm_protocol::{
-    decode_snapshot, encode_state, sanitize_name, ClientResource, Msg, COMMAND_EVENT,
+    decode_snapshot, encode_state, sanitize_name, Baseline, ClientResource, Msg, COMMAND_EVENT,
 };
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
@@ -93,6 +93,10 @@ struct Inner {
     server_name: RefCell<String>,
     tick_rate: Cell<u32>,
     ping: Cell<i32>,
+    /// Bytes of snapshot frames received since the connection opened.
+    snapshot_bytes: Cell<u64>,
+    /// The last snapshot decoded: the next one is written against it.
+    baseline: RefCell<Baseline>,
     state: Cell<EntityState>,
     dirty: Cell<bool>,
     seq: Cell<u32>,
@@ -188,6 +192,8 @@ impl Client {
             server_name: RefCell::new(String::new()),
             tick_rate: Cell::new(20),
             ping: Cell::new(-1),
+            snapshot_bytes: Cell::new(0),
+            baseline: RefCell::new(Baseline::new()),
             state: Cell::new(EntityState::default()),
             dirty: Cell::new(true),
             seq: Cell::new(0),
@@ -296,6 +302,12 @@ impl Client {
     /// Round trip to the server in milliseconds, or -1 before the first measurement.
     pub fn ping(&self) -> i32 {
         self.inner.ping.get()
+    }
+
+    /// Bytes of snapshot frames received so far: what streaming the other
+    /// players costs this client.
+    pub fn snapshot_bytes(&self) -> u64 {
+        self.inner.snapshot_bytes.get()
     }
 
     pub fn state(&self) -> EntityState {
@@ -489,9 +501,13 @@ impl Client {
     }
 
     fn on_binary(&self, data: &[u8]) {
-        let Some((_tick, entities)) = decode_snapshot(data) else {
+        let counted = &self.inner.snapshot_bytes;
+        counted.set(counted.get() + data.len() as u64);
+        let decoded = decode_snapshot(data, &self.inner.baseline.borrow());
+        let Some((_tick, entities)) = decoded else {
             return;
         };
+        *self.inner.baseline.borrow_mut() = entities.iter().copied().collect();
         let mut players = self.inner.players.borrow_mut();
         // Anyone missing from the snapshot is out of streaming range.
         for player in players.values_mut() {
