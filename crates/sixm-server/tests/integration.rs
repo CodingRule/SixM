@@ -612,6 +612,68 @@ fn console_commands_work() {
 }
 
 #[test]
+fn bans_from_the_console_and_from_scripts_are_kept_beside_the_configuration() {
+    run(async {
+        let h = Harness::boot().await;
+        let banner = h.dir.join("resources/banner");
+        std::fs::create_dir_all(&banner).unwrap();
+        std::fs::write(
+            banner.join("manifest.lua"),
+            "name 'banner'\nserver_script 'server.lua'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            banner.join("server.lua"),
+            "RegisterCommand('bantest', function()\n\
+               local ok = BanIdentifier('ip:198.51.100.9', 'from a script')\n\
+               local ban = GetBan('ip:198.51.100.9')\n\
+               print(('banned %s %s %d'):format(tostring(ok), ban.reason, #GetBans()))\n\
+               print(('lifted %s %s'):format(tostring(UnbanIdentifier('ip:198.51.100.9')), tostring(GetBan('ip:198.51.100.9'))))\n\
+               print(('no player %s'):format(tostring(BanPlayer(999, 'x'))))\n\
+             end, true)\n",
+        )
+        .unwrap();
+        h.app.console_line("refresh");
+        h.app.console_line("start banner");
+        h.app.console_line("bantest");
+        let log = h.server_log.clone();
+        let logged = |needle: &str| {
+            let (needle, log) = (needle.to_string(), log.clone());
+            move || {
+                log.borrow()
+                    .iter()
+                    .any(|l| l.contains(&needle))
+                    .then_some(())
+            }
+        };
+        until("the script's ban", logged("banned true from a script 1")).await;
+        until("the script's unban", logged("lifted true nil")).await;
+        until("no ban for no player", logged("no player false")).await;
+
+        let (bob, _) = h.join("Bob").await;
+        h.app.console_line(&format!("ban {} spamming", bob.id()));
+        until("Bob's ban", logged("banned player")).await;
+        until("Bob to leave", || {
+            (h.app.server.player_count() == 0).then_some(())
+        })
+        .await;
+        let file = std::fs::read_to_string(h.dir.join("bans.json")).unwrap();
+        assert!(
+            file.contains("ip:127.0.0.1") && file.contains("spamming"),
+            "{file}"
+        );
+        let refused = h.try_join("Bob").await.err().expect("Bob is banned");
+        assert!(refused.contains("banned: spamming"), "{refused}");
+        h.app.console_line("banlist");
+        until("the list", logged("ip:127.0.0.1  spamming")).await;
+        h.app.console_line("unban ip:127.0.0.1");
+        until("the unban", logged("unbanned ip:127.0.0.1")).await;
+        let _back = h.join("Bob").await;
+        h.shutdown().await;
+    });
+}
+
+#[test]
 fn a_vehicle_made_by_a_resource_is_seen_by_client_scripts_and_goes_with_its_resource() {
     run(async {
         let h = Harness::boot().await;

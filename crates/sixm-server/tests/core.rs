@@ -2236,3 +2236,116 @@ fn a_player_who_leaves_frees_their_seat() {
         assert_eq!(server.seat_player(next.id, car, 0), Ok(()));
     });
 }
+
+// ------------------------------------------------------------------------ bans
+
+/// A ban file in a folder of its own under the system's temporary directory.
+fn ban_file(test: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("sixm-bans-{test}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("bans.json")
+}
+
+#[test]
+fn a_banned_client_is_refused_before_a_slot_is_looked_at() {
+    run(async {
+        let (server, port) = start(ServerOptions {
+            max_players: 1,
+            ..options()
+        })
+        .await;
+        server.ban_identifier("ip:127.0.0.1", "cheating").unwrap();
+        // The server is empty, so a refusal cannot be for lack of room.
+        let reason = expect_reject(
+            port,
+            Some(json!({ "t": "hello", "proto": PROTOCOL_VERSION, "name": "Banned" })),
+        )
+        .await;
+        assert_eq!(reason, "banned: cheating");
+        assert_eq!(server.player_count(), 0);
+    });
+}
+
+#[test]
+fn banning_a_player_kicks_them_and_keeps_them_out_until_unbanned() {
+    run(async {
+        let (server, port) = start(options()).await;
+        let alice = Client::join(port, "Alice").await;
+        let id = server.player_ids()[0];
+        assert_eq!(server.ban_player(id, "griefing"), Ok(true));
+        let kick = alice.next("kick").await;
+        assert_eq!(kick["reason"], "Banned: griefing");
+        until("the slot to free", || {
+            (server.player_count() == 0).then_some(())
+        })
+        .await;
+        let ban = server.ban_of(&["ip:127.0.0.1".to_string()]).unwrap();
+        assert_eq!(ban.reason, "griefing");
+        assert_eq!(server.bans().len(), 1);
+
+        let reason = expect_reject(
+            port,
+            Some(json!({ "t": "hello", "proto": PROTOCOL_VERSION, "name": "Alice" })),
+        )
+        .await;
+        assert_eq!(reason, "banned: griefing");
+
+        assert_eq!(server.unban("ip:127.0.0.1"), Ok(true));
+        assert_eq!(server.unban("ip:127.0.0.1"), Ok(false));
+        let _back = Client::join(port, "Alice").await;
+        assert_eq!(server.player_count(), 1);
+        // Nothing to ban for an unknown id or a blank identifier.
+        assert_eq!(server.ban_player(999, "x"), Ok(false));
+        assert_eq!(server.ban_identifier("  ", "x"), Ok(false));
+    });
+}
+
+#[test]
+fn bans_are_kept_in_their_file_across_restarts() {
+    let file = ban_file("restart");
+    {
+        let server = Server::new(ServerOptions {
+            ban_file: Some(file.clone()),
+            ..options()
+        })
+        .unwrap();
+        server.ban_identifier("ip:203.0.113.7", "spam").unwrap();
+        server.ban_identifier("ip:203.0.113.8", "").unwrap();
+        server.unban("ip:203.0.113.8").unwrap();
+    }
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        text.contains("ip:203.0.113.7") && !text.contains("203.0.113.8"),
+        "{text}"
+    );
+    let again = Server::new(ServerOptions {
+        ban_file: Some(file.clone()),
+        ..options()
+    })
+    .unwrap();
+    let bans = again.bans();
+    assert_eq!(bans.len(), 1);
+    assert_eq!(
+        (bans[0].identifier.as_str(), bans[0].reason.as_str()),
+        ("ip:203.0.113.7", "spam")
+    );
+}
+
+#[test]
+fn a_ban_file_that_cannot_be_read_stops_the_server_from_starting() {
+    let file = ban_file("broken");
+    std::fs::write(&file, "{ not json").unwrap();
+    let error = Server::new(ServerOptions {
+        ban_file: Some(file.clone()),
+        ..options()
+    })
+    .err()
+    .expect("a broken ban list is an error");
+    assert!(
+        error.contains("not a ban list") && error.contains("bans.json"),
+        "{error}"
+    );
+    // The file is left as it was for its owner to fix.
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ not json");
+}

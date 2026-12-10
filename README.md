@@ -379,6 +379,7 @@ framework layer to call into.
 - [x] Linux release builds ([#11](https://github.com/CodingRule/SixM/issues/11))
 - [x] Database API for resources, SQLite ([#14](https://github.com/CodingRule/SixM/issues/14))
 - [x] Native calls from client Lua, by id. See [docs/natives.md](docs/natives.md)
+- [x] Typed out-parameters for natives ([#17](https://github.com/CodingRule/SixM/issues/17)). Untyped pointers stay refused
 - [x] Launcher: server list, search, console, connect. See [docs/launcher.md](docs/launcher.md)
 - [x] Server lists: a community list on GitHub Pages and a live master. See [docs/server-list.md](docs/server-list.md)
 - [x] C interface for embedding the client ([#4](https://github.com/CodingRule/SixM/issues/4)). See [docs/embedding.md](docs/embedding.md)
@@ -388,7 +389,6 @@ framework layer to call into.
 - [ ] SixM's own in-game host: loader, script thread, native calls. See [docs/game-integration.md](docs/game-integration.md)
 - [ ] Showing remote players in the world
 - [ ] Velocity and state flags read from the game
-- [ ] Pointer parameters for natives
 - [ ] Launcher builds for Linux, an installer, automatic updates
 - [ ] UDP transport ([#6](https://github.com/CodingRule/SixM/issues/6))
 - [x] Vehicles made by server scripts and streamed to clients, protocol version 4. See [docs/scripting.md](docs/scripting.md#vehicles)

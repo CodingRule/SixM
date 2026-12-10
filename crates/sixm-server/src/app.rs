@@ -160,6 +160,12 @@ impl App {
         if let Some(port) = options.port {
             server_options.port = port;
         }
+        // The ban list sits beside the configuration file. With no file
+        // (a quick local run, tests) bans last until the server stops.
+        server_options.ban_file = options
+            .config_path
+            .as_deref()
+            .map(|path| path.parent().unwrap_or(Path::new(".")).join("bans.json"));
 
         let server = Server::new(server_options)?;
         let resources = ResourceManager::new(
@@ -338,6 +344,70 @@ impl App {
                     }
                 },
             );
+        }
+        {
+            let (server, log) = (self.server.clone(), self.log.clone());
+            r.add_builtin(
+                "ban",
+                "ban a player or an identifier: ban <id|identifier> [reason]",
+                move |args, _| {
+                    let Some(target) = args.first() else {
+                        log.warn("usage: ban <id|identifier> [reason]  (see \"status\" for ids)");
+                        return;
+                    };
+                    let reason = if args.len() > 1 {
+                        args[1..].join(" ")
+                    } else {
+                        "Banned by the server.".to_string()
+                    };
+                    let outcome = match target.parse::<u16>() {
+                        Ok(id) => server.ban_player(id, &reason).map(|found| {
+                            if found {
+                                format!("banned player {id}")
+                            } else {
+                                format!("no player {id} (see \"status\" for ids)")
+                            }
+                        }),
+                        Err(_) => server.ban_identifier(target, &reason).map(|ok| {
+                            if ok {
+                                format!("banned {target}")
+                            } else {
+                                format!("\"{target}\" is not an identifier")
+                            }
+                        }),
+                    };
+                    match outcome {
+                        Ok(said) => log.info(said),
+                        Err(e) => log.error(e),
+                    }
+                },
+            );
+        }
+        {
+            let (server, log) = (self.server.clone(), self.log.clone());
+            r.add_builtin("unban", "lift a ban: unban <identifier>", move |args, _| {
+                let Some(identifier) = args.first() else {
+                    log.warn("usage: unban <identifier>  (see \"banlist\")");
+                    return;
+                };
+                match server.unban(identifier) {
+                    Ok(true) => log.info(format!("unbanned {identifier}")),
+                    Ok(false) => log.warn(format!("{identifier} is not banned")),
+                    Err(e) => log.error(e),
+                }
+            });
+        }
+        {
+            let (server, log) = (self.server.clone(), self.log.clone());
+            r.add_builtin("banlist", "list the bans", move |_, _| {
+                let bans = server.bans();
+                if bans.is_empty() {
+                    log.info("no bans");
+                }
+                for ban in bans {
+                    log.info(format!("{}  {}", ban.identifier, ban.reason));
+                }
+            });
         }
         {
             let quit = self.quit.clone();

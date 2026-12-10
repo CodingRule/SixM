@@ -122,6 +122,7 @@ typedef struct sixm_vehicle {
  *   entity reference          two cells: lo, hi
  *   vector3                   two cells: x | y << 32, then z
  *   string                    one cell: pointer to NUL-terminated text, valid during the call
+ *   out_...                   one cell: pointer to a 32-byte buffer the client reads after the call
  * Write the `retc` cells the native returned to `ret` (0, 1 or 2 cells, the
  * same layouts). Return SIXM_OK, or anything else to make the script's call
  * fail with an error instead.

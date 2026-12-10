@@ -234,16 +234,18 @@ pub fn install(lua: &Lua, bridge: Option<Rc<dyn GameBridge>>, allow: bool) -> ml
                 if !a.allow {
                     return Err(fail(NOT_ALLOWED.to_string()));
                 }
+                // Out-parameters take no value from the script.
                 let args: Vec<Value> = args.into_iter().collect();
-                if args.len() != sig.params.len() {
+                if args.len() != sig.inputs() {
                     return Err(fail(format!(
                         "expected {} argument(s), got {}",
-                        sig.params.len(),
+                        sig.inputs(),
                         args.len()
                     )));
                 }
+                let inputs = sig.params.iter().filter(|t| !matches!(t, Type::Out(_)));
                 let mut values = Vec::with_capacity(args.len());
-                for (index, (arg, ty)) in args.iter().zip(&sig.params).enumerate() {
+                for (index, (arg, ty)) in args.iter().zip(inputs).enumerate() {
                     values.push(
                         from_lua(arg, *ty)
                             .map_err(|e| fail(format!("argument {}: {e}", index + 1)))?,
@@ -253,7 +255,17 @@ pub fn install(lua: &Lua, bridge: Option<Rc<dyn GameBridge>>, allow: bool) -> ml
                 let mut cells = [0u64; MAX_RET_CELLS];
                 let out = &mut cells[..sig.ret.cells()];
                 bridge.invoke_native(id, packed.cells(), out).map_err(fail)?;
-                to_lua(lua, unpack_ret(sig.ret, out))
+                // The return value first (when there is one), then each
+                // out-parameter in signature order.
+                let mut results = MultiValue::new();
+                let outputs = packed.outputs().map_err(|e| fail(e.0))?;
+                if sig.ret != Type::Void || outputs.is_empty() {
+                    results.push_back(to_lua(lua, unpack_ret(sig.ret, out))?);
+                }
+                for value in outputs {
+                    results.push_back(to_lua(lua, value)?);
+                }
+                Ok(results)
             },
         )?,
     )?;

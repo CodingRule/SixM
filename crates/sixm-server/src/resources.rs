@@ -1005,6 +1005,60 @@ fn register_natives(inner: &Rc<Inner>, lua: &Lua) -> mlua::Result<()> {
         Ok(())
     });
 
+    // bans: kept by the server (see bans.rs). A ban that could not be saved
+    // still holds until the server stops; the failure is logged.
+    let saved = |m: &Inner, result: Result<bool, String>| match result {
+        Ok(done) => done,
+        Err(e) => {
+            m.log.error(e);
+            true
+        }
+    };
+    native!("BanPlayer", |m, _lua, (id, reason), (Value, Option<String>)| {
+        let Ok(id) = u16::try_from(player_id(&id)) else {
+            return Ok(false);
+        };
+        let reason = reason.unwrap_or_else(|| "Banned by the server.".to_string());
+        Ok(saved(&m, m.server.ban_player(id, &reason)))
+    });
+    native!("BanIdentifier", |m, _lua, (identifier, reason), (Value, Option<String>)| {
+        let reason = reason.unwrap_or_else(|| "Banned by the server.".to_string());
+        Ok(saved(&m, m.server.ban_identifier(&text(&identifier), &reason)))
+    });
+    native!("UnbanIdentifier", |m, _lua, identifier, Value| {
+        let result = m.server.unban(&text(&identifier));
+        Ok(match result {
+            Ok(was) => was,
+            Err(e) => {
+                m.log.error(e);
+                true
+            }
+        })
+    });
+    native!("GetBan", |m, lua, identifier, Value| {
+        match m.server.ban_of(&[text(&identifier)]) {
+            Some(ban) => {
+                let t = lua.create_table()?;
+                t.set("identifier", ban.identifier)?;
+                t.set("reason", ban.reason)?;
+                t.set("at", ban.at)?;
+                Ok(Value::Table(t))
+            }
+            None => Ok(Value::Nil),
+        }
+    });
+    native!("GetBans", |m, lua, (), ()| {
+        let list = lua.create_table()?;
+        for (i, ban) in m.server.bans().into_iter().enumerate() {
+            let t = lua.create_table()?;
+            t.set("identifier", ban.identifier)?;
+            t.set("reason", ban.reason)?;
+            t.set("at", ban.at)?;
+            list.set(i + 1, t)?;
+        }
+        Ok(list)
+    });
+
     // events
     native!("TriggerClientEvent", |m, _lua, (name, target, args), (Value, Value, Variadic<Value>)| {
         let Value::String(name) = name else {

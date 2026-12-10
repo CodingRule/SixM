@@ -44,6 +44,7 @@ use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Role, WebSocketConfig
 use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
 use tokio_tungstenite::WebSocketStream;
 
+use crate::bans::{clean_identifier, Ban, Bans};
 use crate::logger::Logger;
 
 const CLOSE_REJECTED: u16 = 4001;
@@ -116,6 +117,8 @@ pub struct ServerOptions {
     /// How near (m) a player must be to a vehicle to take a seat in it
     /// (`sv_entityReach`).
     pub entity_reach: f32,
+    /// Where the ban list is kept; `None` keeps it in memory only.
+    pub ban_file: Option<std::path::PathBuf>,
 }
 
 impl Default for ServerOptions {
@@ -146,6 +149,7 @@ impl Default for ServerOptions {
             max_entity_speed: 150.0,
             owner_timeout_ms: 2000,
             entity_reach: 5.0,
+            ban_file: None,
         }
     }
 }
@@ -239,6 +243,10 @@ impl Server {
             return Err("streamDistance must be a number".to_string());
         }
         let limits = Limits::from_options(&options);
+        let bans = match &options.ban_file {
+            Some(path) => Bans::load(path)?,
+            None => Bans::default(),
+        };
         let (shutdown, _) = watch::channel(false);
         let mut http = http1::Builder::new();
         http.title_case_headers(true).timer(TokioTimer::new());
@@ -261,6 +269,7 @@ impl Server {
                     ..State::default()
                 }),
                 handler: RefCell::new(None),
+                bans: RefCell::new(bans),
                 tick: Cell::new(0),
                 running: Cell::new(false),
                 lifecycle: Cell::new(Lifecycle::Idle),
@@ -595,6 +604,69 @@ impl Server {
         drop(st);
         self.inner.announce(handover.into_iter().collect());
         true
+    }
+
+    /// Bans every identifier of player `id` and kicks them. Gives false when
+    /// there is no such player, or why the list could not be saved (the ban
+    /// still holds until the server stops).
+    pub fn ban_player(&self, id: u16, reason: &str) -> Result<bool, String> {
+        let Some(player) = self.player(id) else {
+            return Ok(false);
+        };
+        let saved = self
+            .inner
+            .bans
+            .borrow_mut()
+            .ban(&player.identifiers, reason);
+        let ban = self.inner.bans.borrow().find(&player.identifiers).cloned();
+        if let Some(ban) = ban {
+            self.inner.kick(id, &format!("Banned: {}", ban.reason));
+        }
+        saved.map(|_| true)
+    }
+
+    /// Bans `identifier` (such as `ip:203.0.113.7`) and kicks whoever playing
+    /// has it. Gives false when it is not a usable identifier.
+    pub fn ban_identifier(&self, identifier: &str, reason: &str) -> Result<bool, String> {
+        let Some(identifier) = clean_identifier(identifier) else {
+            return Ok(false);
+        };
+        let saved = self
+            .inner
+            .bans
+            .borrow_mut()
+            .ban(std::slice::from_ref(&identifier), reason);
+        let banned: Vec<(u16, String)> = {
+            let bans = self.inner.bans.borrow();
+            let st = self.inner.state.borrow();
+            st.players
+                .iter()
+                .filter_map(|(id, p)| {
+                    let info = p.info();
+                    bans.find(&info.identifiers)
+                        .map(|b| (*id, b.reason.clone()))
+                })
+                .collect()
+        };
+        for (id, reason) in banned {
+            self.inner.kick(id, &format!("Banned: {reason}"));
+        }
+        saved.map(|_| true)
+    }
+
+    /// Lifts the ban on `identifier`. Gives whether there was one.
+    pub fn unban(&self, identifier: &str) -> Result<bool, String> {
+        self.inner.bans.borrow_mut().unban(identifier)
+    }
+
+    /// The ban on any of `identifiers`, if there is one.
+    pub fn ban_of(&self, identifiers: &[String]) -> Option<Ban> {
+        self.inner.bans.borrow().find(identifiers).cloned()
+    }
+
+    /// Every ban, by identifier.
+    pub fn bans(&self) -> Vec<Ban> {
+        self.inner.bans.borrow().all()
     }
 
     /// The client scripts sent as `resources` in every later WELCOME.
@@ -953,6 +1025,8 @@ struct Inner {
     /// Never borrowed across a handler call or an `.await`.
     state: RefCell<State>,
     handler: RefCell<Option<Rc<dyn ServerHandler>>>,
+    /// Never borrowed across a handler call or an `.await`.
+    bans: RefCell<Bans>,
     tick: Cell<u64>,
     running: Cell<bool>,
     lifecycle: Cell<Lifecycle>,
@@ -1610,6 +1684,16 @@ impl Inner {
             .unwrap_or_default();
         if name.is_empty() {
             self.reject(conn, "invalid player name");
+            return None;
+        }
+        // Before a slot is looked at: a banned client never takes one.
+        let banned = self
+            .bans
+            .borrow()
+            .find(&conn.identifiers)
+            .map(|b| b.reason.clone());
+        if let Some(reason) = banned {
+            self.reject(conn, &format!("banned: {reason}"));
             return None;
         }
         if self.state.borrow().players.len() >= self.max_players as usize {
