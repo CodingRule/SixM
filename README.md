@@ -390,7 +390,7 @@ framework layer to call into.
 - [ ] Showing remote players in the world
 - [ ] Velocity and state flags read from the game
 - [ ] Launcher builds for Linux, an installer, automatic updates
-- [ ] UDP transport ([#6](https://github.com/CodingRule/SixM/issues/6))
+- [ ] UDP transport ([#6](https://github.com/CodingRule/SixM/issues/6)). Design: [docs/transport.md](docs/transport.md)
 - [x] Vehicles made by server scripts and streamed to clients, protocol version 4. See [docs/scripting.md](docs/scripting.md#vehicles)
 - [x] Entity ownership (one player simulates each vehicle) and seats, protocol version 5. See [docs/vehicles.md](docs/vehicles.md)
 - [x] Vehicles and seats in the C interface for embedding. See [docs/embedding.md](docs/embedding.md#vehicles)
