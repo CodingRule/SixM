@@ -17,7 +17,7 @@
 
 CHECK_SIZE(sixm_entity_state, 40);
 CHECK_SIZE(sixm_player, 112);
-CHECK_SIZE(sixm_callbacks, 16 + 6 * sizeof(void*));
+CHECK_SIZE(sixm_callbacks, 16 + 7 * sizeof(void*));
 CHECK_SIZE(sixm_options, 12 + 4 + 3 * sizeof(void*));
 
 static int g_logged;

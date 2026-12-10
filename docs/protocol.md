@@ -133,6 +133,8 @@ The first byte of a binary frame is its type.
 |---|---|---|---|
 | `1` | `STATE` | client → server | The sending player's own state |
 | `2` | `SNAPSHOT` | server → client | States of the entities relevant to that client |
+| `3` | `VOICE` | client → server | One frame of the sending player's encoded voice |
+| `4` | `VOICE_FROM` | server → client | One frame of another player's voice, for those in voice range |
 
 ### EntityState (38 bytes)
 
@@ -220,6 +222,35 @@ A snapshot holds only the entities relevant to the receiving client:
 - A player that was in the previous snapshot and is missing from this one has gone out of range (or left); the
   client should stop showing it.
 - The server sends nothing on a tick where the snapshot would be empty and the previous one was empty too.
+
+### VOICE frame (client → server), 3 + N bytes
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 1 | type, `3` |
+| 1 | 2 | `seq`, u16: counts this player's voice frames and wraps |
+| 3 | N | encoded audio, 1 to 1024 bytes |
+
+### VOICE_FROM frame (server → client), 5 + N bytes
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 1 | type, `4` |
+| 1 | 2 | `speaker`, u16: the id of the player speaking |
+| 3 | 2 | `seq`, u16, as the speaker sent it |
+| 5 | N | the audio, as the speaker sent it |
+
+- A `welcome` carries `voiceRange` (metres) when the server relays voice. Without it a client must send no
+  `VOICE` frames: a server from before voice counts each one as a malformed frame.
+- The server does not decode the audio. Every client of a server has to agree on the encoding; SixM does not
+  fix one yet, and ships no code that records, encodes or plays sound.
+- A frame goes to the players within `voiceRange` of the speaker, measured between the positions both last
+  reported. A speaker or listener who has not reported a position is in range of nobody.
+- 60 `VOICE` frames a second are accepted, bursts to 120; the rest are dropped. A listener with more than
+  1 MB queued misses frames instead of hearing them late.
+- An empty or oversized `VOICE` frame is a strike. With voice turned off (`sv_voicedistance 0`) the server
+  ignores `VOICE` frames.
+- Clients from before voice ignore `VOICE_FROM`, so the protocol version is unchanged.
 
 ### Worked example
 

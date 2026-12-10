@@ -70,6 +70,8 @@ void every_frame(void) {
 | `sixm_client_last_error(client, buffer, capacity)` | Why it failed or was disconnected |
 | `sixm_client_set_state(client, state)` | Where the local player is. Sent on the next tick, only when changed |
 | `sixm_client_players(client, out, capacity)` | The other players and, for those in range, their states |
+| `sixm_client_voice_range(client)` | How far voices carry on the server, in metres; 0 when it relays no voice |
+| `sixm_client_send_voice(client, audio, length)` | Send one frame of encoded audio (up to 1024 bytes) as the local player's voice |
 | `sixm_client_local_id(client)`, `sixm_client_ping(client)` | This player's id; the round trip in milliseconds |
 | `sixm_client_emit(client, event, args_json)` | Send an event to the server (`TriggerServerEvent`) |
 | `sixm_client_trigger(client, event, args_json)` | Send an event to the client-side scripts (`TriggerEvent`): a key press, a spawn |
@@ -88,6 +90,7 @@ All optional, all called inside `sixm_client_pump`.
 | `disconnected(user, reason)` | The connection ended |
 | `native_exists(user, id)` | A script asks whether your game build has a native |
 | `native_invoke(user, id, args, argc, ret, retc)` | A script calls a native |
+| `voice(user, from, seq, audio, length)` | One frame of another player's voice arrived. The server sends it only while that player is in voice range |
 
 Leave `native_invoke` null and the client behaves like the headless one: scripts that call natives get an error.
 
@@ -131,9 +134,21 @@ LD_LIBRARY_PATH=target/debug ./smoke
 It prints `ok` and exits with 0. The MSVC commands are the ones this was checked with, as C and as C++; the Linux
 ones have not been run.
 
+## Voice
+
+The library carries voice frames and nothing more: recording, encoding, decoding and playing are the host's
+work, and every client of a server must use the same encoding. The functions and the callback are tested from
+Rust with made-up bytes. No host that records or plays sound exists.
+
+## Changes after 0.4
+
+The interface is ABI 3: `sixm_callbacks` gained `voice` at its end, and `sixm_client_voice_range` and
+`sixm_client_send_voice` were added. A host built for ABI 2 is refused by `sixm_client_create`, because its
+`struct_size` is too small.
+
 ## Changes in 0.4
 
-The interface is now ABI 2. `native_exists` and `native_invoke` lost their `name` argument, because SixM no longer
+The interface became ABI 2. `native_exists` and `native_invoke` lost their `name` argument, because SixM no longer
 has names for natives, and `allow_raw_natives` became `allow_natives`.
 
 ## From Rust

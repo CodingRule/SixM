@@ -197,6 +197,7 @@ fn callbacks(host: &Host, with_game: bool) -> SixmCallbacks {
         disconnected: Some(on_disconnected),
         native_exists: with_game.then_some(native_exists as SixmNativeExistsFn),
         native_invoke: with_game.then_some(native_invoke as SixmNativeInvokeFn),
+        voice: None,
     }
 }
 

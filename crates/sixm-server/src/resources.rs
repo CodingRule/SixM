@@ -816,6 +816,19 @@ fn register_natives(inner: &Rc<Inner>, lua: &Lua) -> mlua::Result<()> {
         }
         Ok(())
     });
+    native!(
+        "SetPlayerVoiceMuted",
+        |m, _lua, (id, muted), (Value, bool)| {
+            Ok(u16::try_from(player_id(&id)).is_ok_and(|id| m.server.set_voice_muted(id, muted)))
+        }
+    );
+    native!("IsPlayerVoiceMuted", |m, _lua, id, Value| {
+        Ok(u16::try_from(player_id(&id)).is_ok_and(|id| m.server.is_voice_muted(id)))
+    });
+    native!("GetVoiceRange", |m, _lua, (), ()| Ok(m
+        .server
+        .voice_range()
+        .max(0.0)));
 
     // events
     native!("TriggerClientEvent", |m, _lua, (name, target, args), (Value, Value, Variadic<Value>)| {

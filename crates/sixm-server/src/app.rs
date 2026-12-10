@@ -126,6 +126,9 @@ impl App {
                 if let Some(v) = s.stream_distance {
                     server_options.stream_distance = v;
                 }
+                if let Some(v) = s.voice_range {
+                    server_options.voice_range = v;
+                }
                 if let Some(v) = s.trusted_proxies {
                     server_options.trusted_proxies = v;
                 }

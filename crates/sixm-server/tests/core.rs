@@ -313,14 +313,31 @@ impl Client {
         self.received.bins.borrow().len()
     }
 
-    /// Every binary frame received so far, which must all be valid snapshots.
+    /// Every snapshot received so far; each must be valid.
     fn snapshots(&self) -> Vec<Snapshot> {
         self.received
             .bins
             .borrow()
             .iter()
-            .map(|b| decode_snapshot(b).expect("every binary frame decodes"))
+            .filter(|b| b.first() != Some(&sixm_protocol::bin::VOICE_FROM))
+            .map(|b| decode_snapshot(b).expect("every snapshot decodes"))
             .collect()
+    }
+
+    /// Every voice frame received so far, as `(speaker, seq, audio)`.
+    fn voices(&self) -> Vec<(u16, u16, Vec<u8>)> {
+        self.received
+            .bins
+            .borrow()
+            .iter()
+            .filter(|b| b.first() == Some(&sixm_protocol::bin::VOICE_FROM))
+            .map(|b| sixm_protocol::decode_voice_from(b).expect("every voice frame decodes"))
+            .map(|(speaker, seq, audio)| (speaker, seq, audio.to_vec()))
+            .collect()
+    }
+
+    fn voice(&self, seq: u16, audio: &[u8]) {
+        self.send_binary(sixm_protocol::encode_voice(seq, audio).unwrap());
     }
 
     /// Wait for a snapshot holding exactly `count` entities.
@@ -462,7 +479,7 @@ fn handshake_welcome_carries_id_server_info_existing_players_and_resources() {
         assert_eq!(
             a.welcome,
             json!({
-                "t": "welcome", "id": 1, "name": "Alice", "serverName": "Test Box", "tickRate": 30, "maxPlayers": 8,
+                "t": "welcome", "id": 1, "name": "Alice", "serverName": "Test Box", "tickRate": 30, "maxPlayers": 8, "voiceRange": 15.0,
                 "players": [],
                 "resources": [{ "name": "hud", "scripts": [{ "file": "client.lua", "code": "print('hi')" }] }],
             })
@@ -1865,5 +1882,135 @@ fn http_404_for_unknown_paths_405_for_other_methods_head_has_no_body() {
         let _ = stream.read_to_end(&mut raw).await;
         assert!(String::from_utf8_lossy(&raw).starts_with("HTTP/1.1 400"));
         assert_eq!(get(port, "/dynamic.json").await.status, 200);
+    });
+}
+
+/// Three players on a line: `near` is 5 m from the speaker and `far` 100 m.
+async fn speaker_near_and_far(port: u16) -> (Client, Client, Client) {
+    let speaker = Client::join(port, "Speaker").await;
+    let near = Client::join(port, "Near").await;
+    let far = Client::join(port, "Far").await;
+    speaker.state(1, at(0.0, 0.0, 0.0));
+    near.state(1, at(5.0, 0.0, 0.0));
+    far.state(1, at(100.0, 0.0, 0.0));
+    // Everyone is within streaming range, so a snapshot of two says all three positions arrived.
+    speaker.snapshot_with(2).await;
+    (speaker, near, far)
+}
+
+#[test]
+fn voice_reaches_the_players_in_voice_range_and_nobody_else() {
+    run(async {
+        let (server, port) = start(ServerOptions {
+            voice_range: 15.0,
+            ..options()
+        })
+        .await;
+        let (speaker, near, far) = speaker_near_and_far(port).await;
+
+        speaker.voice(7, &[1, 2, 3]);
+        speaker.voice(8, &[4]);
+        let heard = until("two voice frames", || {
+            Some(near.voices()).filter(|v| v.len() == 2)
+        })
+        .await;
+        assert_eq!(heard, vec![(1, 7, vec![1, 2, 3]), (1, 8, vec![4])]);
+        // The far player's next snapshot proves the server got past both frames.
+        let before = far.bin_count();
+        until("a later snapshot", || {
+            (far.bin_count() > before).then_some(())
+        })
+        .await;
+        assert!(far.voices().is_empty());
+        assert!(speaker.voices().is_empty());
+        server.stop("test over").await;
+    });
+}
+
+#[test]
+fn a_muted_player_and_a_player_without_a_position_are_heard_by_nobody() {
+    run(async {
+        let (server, port) = start(options()).await;
+        let (speaker, near, _far) = speaker_near_and_far(port).await;
+        let silent = Client::join(port, "NoPosition").await;
+
+        assert!(server.set_voice_muted(1, true));
+        assert!(server.is_voice_muted(1));
+        assert!(!server.set_voice_muted(99, true));
+        speaker.voice(1, &[1]);
+        silent.voice(1, &[2]);
+        // A player's frames are handled in order, so once the move after the
+        // muted frame shows up, the server is past that frame.
+        speaker.state(2, at(1.0, 0.0, 0.0));
+        until("the speaker's move", || {
+            near.snapshots()
+                .iter()
+                .any(|(_, e)| e.iter().any(|(id, s)| *id == 1 && s.x == 1.0))
+                .then_some(())
+        })
+        .await;
+        assert!(near.voices().is_empty());
+        assert!(server.set_voice_muted(1, false));
+        until("the unmuted frame", || {
+            speaker.voice(3, &[3]);
+            near.voices().iter().any(|v| v.1 == 3).then_some(())
+        })
+        .await;
+        assert!(near.voices().iter().all(|v| *v == (1, 3, vec![3])));
+        server.stop("test over").await;
+    });
+}
+
+#[test]
+fn with_voice_off_the_welcome_names_no_range_and_voice_frames_are_ignored() {
+    run(async {
+        let (server, port) = start(ServerOptions {
+            voice_range: 0.0,
+            ..options()
+        })
+        .await;
+        let a = Client::connect(port).await;
+        a.hello("A");
+        assert!(a.next("welcome").await.get("voiceRange").is_none());
+        let b = Client::join(port, "B").await;
+        a.state(1, at(0.0, 0.0, 0.0));
+        b.state(1, at(1.0, 0.0, 0.0));
+        a.snapshot_with(1).await;
+        for seq in 0..20 {
+            a.voice(seq, &[1]);
+        }
+        a.state(2, at(2.0, 0.0, 0.0));
+        until("the moved state", || {
+            b.snapshots()
+                .iter()
+                .any(|(_, e)| e.iter().any(|(_, s)| s.x == 2.0))
+                .then_some(())
+        })
+        .await;
+        assert!(b.voices().is_empty());
+        assert_eq!(server.player_count(), 2);
+        server.stop("test over").await;
+    });
+}
+
+#[test]
+fn a_welcome_names_the_voice_range_and_a_malformed_voice_frame_is_a_strike() {
+    run(async {
+        let (server, port) = start(ServerOptions {
+            max_strikes: 2,
+            ..options()
+        })
+        .await;
+        let a = Client::connect(port).await;
+        a.hello("A");
+        assert_eq!(a.next("welcome").await["voiceRange"], 15.0);
+        // A voice frame with no audio, twice: the second strike is the kick.
+        a.send_binary(vec![sixm_protocol::bin::VOICE, 0, 0]);
+        a.send_binary(vec![sixm_protocol::bin::VOICE, 1, 0]);
+        assert_eq!(
+            a.next("kick").await["reason"],
+            "too many malformed messages"
+        );
+        server.stop("test over").await;
     });
 }

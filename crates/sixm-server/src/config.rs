@@ -45,6 +45,8 @@ pub struct Settings {
     pub host: Option<String>,
     pub tick_rate: Option<u32>,
     pub stream_distance: Option<f32>,
+    /// How far a player's voice carries, in metres (`sv_voicedistance`). 0 turns voice off.
+    pub voice_range: Option<f32>,
     /// Proxies whose `X-Forwarded-For` is believed, by address.
     pub trusted_proxies: Option<Vec<std::net::IpAddr>>,
     pub tags: Option<Vec<String>>,
@@ -288,6 +290,15 @@ fn apply_setting(settings: &mut Settings, key: &str, value: &str) -> Option<Resu
                 "sv_streamdistance must be a number (got \"{value}\")"
             )),
         },
+        "sv_voicedistance" => match value.trim().parse::<f32>().ok().filter(|n| n.is_finite()) {
+            Some(n) => {
+                settings.voice_range = Some(n);
+                Ok(())
+            }
+            None => Err(format!(
+                "sv_voicedistance must be a number (got \"{value}\")"
+            )),
+        },
         "sv_proxies" => {
             let mut proxies = Vec::new();
             for part in value.split([',', ' ']).filter(|p| !p.trim().is_empty()) {
@@ -399,6 +410,7 @@ fn is_setting_convar(key: &str) -> bool {
             | "sv_host"
             | "sv_tickrate"
             | "sv_streamdistance"
+            | "sv_voicedistance"
             | "sv_proxies"
             | "sv_master"
             | "sv_listing_address"
