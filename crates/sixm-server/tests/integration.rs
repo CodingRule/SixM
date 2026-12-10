@@ -113,6 +113,9 @@ end
                  {describe}\n\
                  RegisterCommand('serverstate', function(source, args)\n\
                  TriggerClientEvent('chat:message', source, 'server', describe(args[1]))\n\
+                 end, false)\n\
+                 RegisterCommand('shout', function(source)\n\
+                 TriggerClientEvent('probe:shout', source, 'hello', 42, true)\n\
                  end, false)\n"
             ),
         )
@@ -352,6 +355,57 @@ fn net_event_round_trip() {
             lines.any(|l| l.contains("pong: round trip") && l.contains("1 player(s) online"))
         })
         .await;
+        h.shutdown().await;
+    });
+}
+
+/// What an embedder hears of the events the server sends.
+#[derive(Default)]
+struct Heard(RefCell<Vec<(String, Vec<serde_json::Value>)>>);
+
+impl ClientListener for Heard {
+    fn net_event(&self, name: &str, args: &[serde_json::Value]) {
+        self.0.borrow_mut().push((name.to_string(), args.to_vec()));
+    }
+}
+
+impl Heard {
+    fn args_of(&self, name: &str) -> Option<Vec<serde_json::Value>> {
+        let heard = self.0.borrow();
+        heard
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, a)| a.clone())
+    }
+}
+
+#[test]
+fn an_embedder_hears_every_event_the_server_sends_with_or_without_scripts() {
+    run(async {
+        let h = Harness::boot().await;
+        for run_scripts in [true, false] {
+            let heard = Rc::new(Heard::default());
+            let options = ClientOptions {
+                port: h.app.server.port(),
+                name: if run_scripts { "Scripted" } else { "Bare" }.to_string(),
+                run_scripts,
+                ..ClientOptions::default()
+            };
+            let client = Client::connect(options, heard.clone()).await.unwrap();
+            h.clients.borrow_mut().push(client.clone());
+            // No client script registers `probe:shout`; the embedder hears it anyway.
+            client.execute_command("shout");
+            let args = until("the shout", || heard.args_of("probe:shout")).await;
+            assert_eq!(
+                args,
+                serde_json::json!(["hello", 42, true])
+                    .as_array()
+                    .unwrap()
+                    .clone()
+            );
+            // Events raised on the client itself are the scripts' business, not the embedder's.
+            assert!(heard.args_of("onClientResourceStart").is_none());
+        }
         h.shutdown().await;
     });
 }

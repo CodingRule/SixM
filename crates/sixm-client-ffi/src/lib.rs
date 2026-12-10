@@ -167,6 +167,8 @@ pub type SixmJoinedFn = unsafe extern "C" fn(user: *mut c_void, id: u16, name: *
 pub type SixmLeftFn =
     unsafe extern "C" fn(user: *mut c_void, id: u16, name: *const c_char, reason: *const c_char);
 pub type SixmDisconnectedFn = unsafe extern "C" fn(user: *mut c_void, reason: *const c_char);
+pub type SixmNetEventFn =
+    unsafe extern "C" fn(user: *mut c_void, name: *const c_char, args_json: *const c_char);
 pub type SixmNativeExistsFn = unsafe extern "C" fn(user: *mut c_void, id: u64) -> c_int;
 pub type SixmNativeInvokeFn = unsafe extern "C" fn(
     user: *mut c_void,
@@ -203,6 +205,10 @@ pub struct SixmCallbacks {
     pub seated: Option<SixmSeatedFn>,
     /// A seat request was refused, with why.
     pub seat_refused: Option<SixmSeatRefusedFn>,
+    /// The server sent an event: its name and its arguments as a JSON array.
+    /// Every event that arrives over the network comes here, before the
+    /// client-side scripts see it, whether or not a script registered it.
+    pub net_event: Option<SixmNetEventFn>,
 }
 
 /// The size of `SixmCallbacks` as ABI 2 first had it: the smallest accepted.
@@ -316,6 +322,15 @@ impl ClientListener for Shared {
             let reason = c_text(reason);
             // SAFETY: as in `log`.
             unsafe { refused(self.callbacks.user, vehicle, seat, reason.as_ptr()) };
+        }
+    }
+
+    fn net_event(&self, name: &str, args: &[Json]) {
+        if let Some(net_event) = self.callbacks.net_event {
+            let args = serde_json::to_string(args).unwrap_or_else(|_| "[]".to_string());
+            let (name, args) = (c_text(name), c_text(&args));
+            // SAFETY: as in `log`.
+            unsafe { net_event(self.callbacks.user, name.as_ptr(), args.as_ptr()) };
         }
     }
 
@@ -473,6 +488,7 @@ pub unsafe extern "C" fn sixm_client_create(
             vehicle_disowned: None,
             seated: None,
             seat_refused: None,
+            net_event: None,
         };
         if let Some(given) = callbacks {
             // A host built before the newer callbacks passes a smaller struct:

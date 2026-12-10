@@ -13,7 +13,7 @@ owns the connection, the other players' states and the client-side Lua.
 
 - `sixm.dll` on Windows, `libsixm.so` on Linux. Build it with `cargo build --release -p sixm-client-ffi`; it lands
   in `target/release/`. On Windows, link against `sixm.dll.lib`.
-- [`include/sixm.h`](../include/sixm.h): the whole interface, under 200 lines, with the rules in its comments.
+- [`include/sixm.h`](../include/sixm.h): the whole interface, about 250 lines, with the rules in its comments.
 
 It is plain C, with no callbacks into your code except the ones you register.
 
@@ -95,6 +95,13 @@ All optional, all called inside `sixm_client_pump`.
 | `vehicle_owned(user, id)`, `vehicle_disowned(user, id)` | This client starts or stops simulating a vehicle |
 | `seated(user, vehicle, seat)` | The local player sits there now; `vehicle` `0` means nowhere |
 | `seat_refused(user, vehicle, seat, reason)` | A seat request was refused, with why |
+| `net_event(user, name, args_json)` | The server sent an event (`TriggerClientEvent`); `args_json` is its arguments as a JSON array |
+
+`net_event` is called for every event that arrives from the server, before the client-side scripts see it, whether
+or not a script registered it and whether or not scripts run (`run_scripts` `0`). So a host can act on the server's
+events without a client script that prints them. Events raised on the client itself (`sixm_client_trigger`, a
+script's `TriggerEvent`, `playerJoined` and the like) do not come to it. From Rust, the same is
+`ClientListener::net_event`.
 
 Leave `native_invoke` null and the client behaves like the headless one: scripts that call natives get an error.
 
@@ -110,8 +117,9 @@ Return anything other than `SIXM_OK` and the script's call fails with an error i
   `sixm_client_destroy` (it does nothing).
 - **Strings** are NUL-terminated UTF-8. A string handed to a callback is valid only during that callback.
 - **Struct sizes.** Set `struct_size` in `sixm_options` and `sixm_callbacks`. `sixm_client_create` returns null if
-  either is smaller than the library expects. The vehicle and seat callbacks came later in ABI 2: a host built
-  before them passes a smaller `sixm_callbacks`, which is accepted, and they stay unset.
+  either is smaller than the library expects. The vehicle and seat callbacks, and after them `net_event`, came
+  later in ABI 2: a host built before them passes a smaller `sixm_callbacks`, which is accepted, and they stay
+  unset. New callbacks are only ever added at the end.
 - **`allow_natives`** lets the server's scripts call natives. A script writes its own signatures and a wrong one
   can crash the game. Leave it `0` unless the player chose to trust the server.
 - **Your callback is the last word.** SixM cannot tell what an id does. Refuse ids you do not know, and refuse
@@ -152,6 +160,16 @@ LD_LIBRARY_PATH=target/debug ./smoke
 
 It prints `ok` and exits with 0. CI runs both, as C and as C++, with warnings as errors, on every change. On Linux
 the build needs OpenSSL's headers and `pkg-config` (`libssl-dev` on Debian and Ubuntu).
+
+## What is tested
+
+| What | State |
+|---|---|
+| The functions and callbacks, driven from Rust the way a host would, against a real server ([`embed.rs`](../crates/sixm-client-ffi/tests/embed.rs)) | ✅ Tested |
+| `net_event`: the server's events with their arguments as JSON, in order, and not the host's own | ✅ Tested from Rust against a real server |
+| A host built before `net_event` (smaller `struct_size`) is never handed one | ✅ Tested from Rust |
+| The header's struct sizes and one client from creation to a failed connection, from C and C++ ([`smoke.c`](../crates/sixm-client-ffi/tests/smoke.c)) | ✅ Run by CI on Windows and Linux, as C and C++. `smoke.c` sets `net_event` but connects to nothing, so it checks the field exists, not that it is called |
+| A host inside the game | ❌ Not tested: no host exists |
 
 ## Changes in 0.4
 

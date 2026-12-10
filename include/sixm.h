@@ -157,6 +157,13 @@ typedef struct sixm_callbacks {
     /* A seat request was refused: "no such vehicle", "no such seat",
        "too far" or "seat taken". */
     void (*seat_refused)(void* user, uint16_t vehicle, uint8_t seat, const char* reason);
+    /* The server sent an event (TriggerClientEvent). `args_json` is its
+       arguments as a JSON array, such as "[1, \"two\"]". Called for every
+       event that arrives over the network, before the client-side scripts
+       see it, whether or not a script registered it and whether or not
+       scripts run. Events raised on the client itself (sixm_client_trigger,
+       TriggerEvent) do not come here. */
+    void (*net_event)(void* user, const char* name, const char* args_json);
 } sixm_callbacks;
 
 typedef struct sixm_options {
