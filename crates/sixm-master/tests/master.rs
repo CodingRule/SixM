@@ -108,7 +108,7 @@ fn a_server_lists_itself_and_a_launcher_reads_the_list() {
         assert_eq!(listed.address, format!("127.0.0.1:{}", game.port()));
         assert_eq!(listed.name, "Listed auto");
         assert_eq!((listed.clients, listed.max_clients), (0, 12));
-        assert_eq!(listed.protocol, 5);
+        assert_eq!(listed.protocol, 6);
         assert_eq!(listed.tags, ["rp", "test"]);
         assert_eq!(
             listed.vars.get("gametype").map(String::as_str),

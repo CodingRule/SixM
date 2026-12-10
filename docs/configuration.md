@@ -41,6 +41,7 @@ If there is no configuration file, the server logs a warning, uses the defaults 
 | `sv_tickrate` | `sv_tickrate 20` | `20` | Ticks per second, 1 to 240: how often snapshots are sent and sleeping script threads are woken |
 | `sv_streamdistance` | `sv_streamdistance 500` | `500` | Players further apart than this are not sent to each other. `0` or less means no limit |
 | `sv_entityReach` | `sv_entityReach 4` | `5` | How near, in metres, a player must be to a vehicle to take a seat in it |
+| `sv_udp` | `sv_udp false` | `true` | Take datagrams on the UDP port with the same number as the TCP one, for positions and snapshots ([transport.md](transport.md)). Off: everything over the WebSocket |
 | `sv_maxEntitySpeed` | `sv_maxEntitySpeed 100` | `150` | Fastest a vehicle's owner may report it moving, in metres per second; a faster report is refused and counts as a strike ([vehicles.md](vehicles.md)) |
 | `sv_voicedistance` | `sv_voicedistance 15` | `15` | How far a player's voice carries, in metres. `0` or less turns voice off |
 | `sv_proxies` | `sv_proxies "127.0.0.1, 10.0.0.5"` | none | Reverse proxies whose `X-Forwarded-For` is believed. The header from any other peer is ignored |

@@ -286,6 +286,8 @@ async fn connect(shared: Rc<Shared>, address: String, secure: bool, name: String
         secure,
         run_scripts: true,
         allow_natives: false,
+        // Datagrams are not encrypted: behind a TLS proxy, stay on the WebSocket.
+        udp: !secure,
     };
     let listener = Rc::new(Listener {
         shared: Rc::downgrade(&shared),

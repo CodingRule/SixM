@@ -16,10 +16,12 @@ use serde_json::Value as Json;
 use sixm_lua::mlua::{self, Lua, Value, Variadic};
 use sixm_lua::{lua_to_json, Host, LuaRuntime, Side};
 use sixm_protocol::command::split_command;
+use sixm_protocol::udp::{self, FromServer, Reassembler};
 use sixm_protocol::{
-    decode_snapshot, encode_entity_state, encode_state, sanitize_name, Baseline, ClientResource,
-    Msg, COMMAND_EVENT,
+    decode_snapshot, encode_entity_state, encode_state, newer, sanitize_name, snapshot_ticks,
+    Baseline, ClientResource, History, Msg, COMMAND_EVENT,
 };
+use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -36,6 +38,18 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_COMMAND_LENGTH: usize = 512;
+/// A bind is sent again this often until the server answers...
+const BIND_RETRY: Duration = Duration::from_millis(250);
+/// ...for at most this long; then the client stays on the WebSocket.
+const BIND_TIMEOUT: Duration = Duration::from_secs(3);
+/// While bound, the client binds again this often: it keeps the NAT mapping
+/// open and follows an address change.
+const REBIND_EVERY: Duration = Duration::from_secs(5);
+/// Over UDP a lost state is not sent again by anyone, so a state that changed
+/// goes out every tick for this long after the change...
+const UDP_REPEAT_FOR: Duration = Duration::from_millis(500);
+/// ...and an unchanged one this often, like owned entities.
+const UDP_RESEND_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug)]
 pub struct ClientOptions {
@@ -51,6 +65,9 @@ pub struct ClientOptions {
     /// default: a script names a native by id and writes its signature itself,
     /// and a wrong one can crash the game.
     pub allow_natives: bool,
+    /// Try the server's UDP side channel after joining (docs/transport.md).
+    /// Without an answer the client stays on the WebSocket.
+    pub udp: bool,
 }
 
 impl Default for ClientOptions {
@@ -63,6 +80,7 @@ impl Default for ClientOptions {
             secure: false,
             run_scripts: true,
             allow_natives: false,
+            udp: true,
         }
     }
 }
@@ -102,6 +120,8 @@ struct Owned {
     state: Option<SharedEntity>,
     /// Changed since the last report.
     dirty: bool,
+    /// When it last changed.
+    changed: Option<Instant>,
     /// When it was last reported.
     sent: Option<Instant>,
 }
@@ -134,8 +154,12 @@ struct Inner {
     ping: Cell<i32>,
     /// Bytes of snapshot frames received since the connection opened.
     snapshot_bytes: Cell<u64>,
-    /// The last snapshot decoded: the next one is written against it.
-    baseline: RefCell<Baseline>,
+    /// The last snapshots applied: a new one names the one it is written against.
+    history: RefCell<History>,
+    /// The tick of the newest snapshot applied.
+    applied: Cell<Option<u32>>,
+    /// The UDP side channel, once the server answered a bind.
+    udp: RefCell<Option<Rc<UdpLink>>>,
     /// Shared entities (vehicles) in streaming range, by entity id.
     entities: RefCell<BTreeMap<u16, SharedEntity>>,
     /// The shared entities this client owns, by entity id.
@@ -144,6 +168,9 @@ struct Inner {
     seat: Cell<(u16, u8)>,
     state: Cell<EntityState>,
     dirty: Cell<bool>,
+    /// When the local state last changed, and when it was last sent.
+    state_changed: Cell<Option<Instant>>,
+    state_sent: Cell<Option<Instant>>,
     seq: Cell<u32>,
     connected: Cell<bool>,
     torn_down: Cell<bool>,
@@ -156,6 +183,26 @@ struct Inner {
     convars: RefCell<BTreeMap<String, String>>,
     outgoing: mpsc::UnboundedSender<Message>,
     started_at: Instant,
+}
+
+/// This client's end of the UDP side channel.
+struct UdpLink {
+    socket: UdpSocket,
+    key: u64,
+    seq: Cell<u32>,
+    /// The acknowledgement last sent.
+    sent_ack: Cell<u32>,
+}
+
+impl UdpLink {
+    /// One datagram: `frame` (or nothing) and the newest snapshot applied.
+    /// A full socket buffer drops it, like the network would.
+    fn send(&self, frame: &[u8], ack: u32) {
+        let seq = self.seq.get().wrapping_add(1);
+        self.seq.set(seq);
+        self.sent_ack.set(ack);
+        let _ = self.socket.try_send(&udp::data(self.key, seq, ack, frame));
+    }
 }
 
 /// Cheap handle; clones share one connection.
@@ -243,12 +290,16 @@ impl Client {
             voice_seq: Cell::new(0),
             ping: Cell::new(-1),
             snapshot_bytes: Cell::new(0),
-            baseline: RefCell::new(Baseline::default()),
+            history: RefCell::new(History::default()),
+            applied: Cell::new(None),
+            udp: RefCell::new(None),
             entities: RefCell::new(BTreeMap::new()),
             owned: RefCell::new(BTreeMap::new()),
             seat: Cell::new((0, 0)),
             state: Cell::new(EntityState::default()),
             dirty: Cell::new(true),
+            state_changed: Cell::new(None),
+            state_sent: Cell::new(None),
             seq: Cell::new(0),
             connected: Cell::new(true),
             torn_down: Cell::new(false),
@@ -274,7 +325,16 @@ impl Client {
             let _ = sink.close().await;
         });
 
+        let udp_key = match &welcome {
+            Msg::Welcome {
+                udp: Some(offer), ..
+            } => offer.key(),
+            _ => None,
+        };
         client.on_welcome(welcome);
+        if let (true, Some(key)) = (client.inner.options.udp, udp_key) {
+            tokio::task::spawn_local(client.clone().run_udp(key));
+        }
 
         // Reader.
         let reader = client.clone();
@@ -326,6 +386,11 @@ impl Client {
     }
 
     /// Leave the server.
+    /// Whether snapshots and states go over UDP now.
+    pub fn uses_udp(&self) -> bool {
+        self.inner.udp.borrow().is_some()
+    }
+
     pub fn disconnect(&self, reason: &str) {
         self.inner
             .kick_reason
@@ -431,6 +496,7 @@ impl Client {
         };
         o.state = Some(state);
         o.dirty = true;
+        o.changed = Some(Instant::now());
         if let Some(shown) = self.inner.entities.borrow_mut().get_mut(&id) {
             *shown = state;
         }
@@ -438,16 +504,21 @@ impl Client {
     }
 
     /// Reports the owned entities that changed, and the others once a second.
+    /// Over UDP one that changed is also repeated for a moment, in case the
+    /// datagram is lost.
     fn report_owned(&self) {
         let now = Instant::now();
+        let over_udp = self.uses_udp();
         for (id, o) in self.inner.owned.borrow_mut().iter_mut() {
             let Some(state) = o.state else { continue };
             let due = o
                 .sent
                 .map_or(true, |at| now.duration_since(at) >= OWNED_REPORT_EVERY);
-            if o.dirty || due {
-                let frame = encode_entity_state(*id, o.epoch, &state);
-                let _ = self.inner.outgoing.send(Message::binary(frame));
+            let repeat = over_udp
+                && o.changed
+                    .is_some_and(|at| now.duration_since(at) < UDP_REPEAT_FOR);
+            if o.dirty || due || repeat {
+                self.send_frame(encode_entity_state(*id, o.epoch, &state));
                 o.dirty = false;
                 o.sent = Some(now);
             }
@@ -582,6 +653,94 @@ impl Client {
         }
     }
 
+    /// A binary frame: in a datagram once UDP works, else on the WebSocket.
+    fn send_frame(&self, frame: Vec<u8>) {
+        let link = self.inner.udp.borrow().clone();
+        match link {
+            Some(link) => link.send(&frame, self.inner.applied.get().unwrap_or(0)),
+            None => {
+                let _ = self.inner.outgoing.send(Message::binary(frame));
+            }
+        }
+    }
+
+    /// The UDP side channel: bind, take snapshots, bind again now and then.
+    /// Gives up, telling the server, when a bind goes unanswered.
+    async fn run_udp(self, key: u64) {
+        let target = format!("{}:{}", self.inner.options.host, self.inner.options.port);
+        let Some(server) = tokio::net::lookup_host(target.as_str())
+            .await
+            .ok()
+            .and_then(|mut addrs| addrs.next())
+        else {
+            return self.send(&Msg::Udp { ok: false });
+        };
+        let local = if server.is_ipv4() {
+            "0.0.0.0:0"
+        } else {
+            "[::]:0"
+        };
+        let socket = match UdpSocket::bind(local).await {
+            Ok(socket) if socket.connect(server).await.is_ok() => socket,
+            _ => return self.send(&Msg::Udp { ok: false }),
+        };
+        let link = Rc::new(UdpLink {
+            socket,
+            key,
+            seq: Cell::new(0),
+            sent_ack: Cell::new(0),
+        });
+        let bind = udp::bind(key);
+        let mut pieces = Reassembler::default();
+        let mut buf = vec![0u8; 2048];
+        // While binding: until when to retry, and the next try.
+        let mut binding = Some(tokio::time::Instant::now() + BIND_TIMEOUT);
+        let mut next = tokio::time::Instant::now();
+        while self.inner.connected.get() {
+            let now = tokio::time::Instant::now();
+            if binding.is_some_and(|until| now >= until) {
+                // Unanswered: back to the WebSocket for the rest of the connection.
+                self.inner.udp.borrow_mut().take();
+                self.send(&Msg::Udp { ok: false });
+                return;
+            }
+            if now >= next {
+                if binding.is_none() {
+                    binding = Some(now + BIND_TIMEOUT); // the periodic rebind
+                }
+                let _ = link.socket.try_send(&bind);
+                next = now + BIND_RETRY;
+            }
+            tokio::select! {
+                received = link.socket.recv(&mut buf) => {
+                    // On Windows an ICMP error for an earlier send surfaces here.
+                    let Ok(n) = received else {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                        continue;
+                    };
+                    match udp::read_from_server(&buf[..n], key) {
+                        Some(FromServer::BindAck) if binding.is_some() => {
+                            binding = None;
+                            next = tokio::time::Instant::now() + REBIND_EVERY;
+                            if self.inner.udp.borrow().is_none() {
+                                *self.inner.udp.borrow_mut() = Some(link.clone());
+                                self.send(&Msg::Udp { ok: true });
+                            }
+                        }
+                        Some(FromServer::Snapshot(frame)) => self.on_binary(frame),
+                        Some(FromServer::Piece(piece)) => {
+                            if let Some(frame) = pieces.add(piece) {
+                                self.on_binary(&frame);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                () = tokio::time::sleep_until(next) => {}
+            }
+        }
+    }
+
     /// The runtimes, cloned so no borrow is held while Lua runs.
     fn runtimes(&self) -> Vec<Rc<LuaRuntime>> {
         self.inner
@@ -686,6 +845,7 @@ impl Client {
                         epoch,
                         state: None,
                         dirty: true,
+                        changed: None,
                         sent: None,
                     },
                 );
@@ -733,11 +893,39 @@ impl Client {
         }
         let counted = &self.inner.snapshot_bytes;
         counted.set(counted.get() + data.len() as u64);
-        let decoded = decode_snapshot(data, &self.inner.baseline.borrow());
+        let Some((tick, base)) = snapshot_ticks(data) else {
+            return;
+        };
+        if self
+            .inner
+            .applied
+            .get()
+            .is_some_and(|last| !newer(tick, last))
+        {
+            return; // a late datagram: a newer snapshot is already applied
+        }
+        let decoded = {
+            let history = self.inner.history.borrow();
+            let empty = Baseline::default();
+            // A base this client no longer has: the snapshot cannot be read.
+            // It is not acknowledged, so a later one names an older base.
+            let baseline = match base {
+                0 => &empty,
+                base => match history.get(base) {
+                    Some(baseline) => baseline,
+                    None => return,
+                },
+            };
+            decode_snapshot(data, baseline)
+        };
         let Some(snapshot) = decoded else {
             return;
         };
-        *self.inner.baseline.borrow_mut() = snapshot.baseline();
+        self.inner
+            .history
+            .borrow_mut()
+            .push(tick, snapshot.baseline(), true);
+        self.inner.applied.set(Some(tick));
         // Entities missing from the snapshot are out of range, or gone.
         let mut entities: BTreeMap<u16, SharedEntity> = snapshot.entities.iter().copied().collect();
         // What this client owns is what it simulates; an owned entity just
@@ -782,13 +970,38 @@ impl Client {
         if self.inner.connected.get() {
             self.report_owned();
         }
-        if self.inner.dirty.replace(false) && self.inner.connected.get() {
+        let now = Instant::now();
+        let dirty = self.inner.dirty.replace(false);
+        if dirty {
+            self.inner.state_changed.set(Some(now));
+        }
+        // Over the WebSocket a state is sent once; over UDP it may be lost, so
+        // it is repeated for a moment after a change, and sent once a second.
+        let resend = self.uses_udp()
+            && (self
+                .inner
+                .state_changed
+                .get()
+                .is_some_and(|at| now.duration_since(at) < UDP_REPEAT_FOR)
+                || self
+                    .inner
+                    .state_sent
+                    .get()
+                    .map_or(true, |at| now.duration_since(at) >= UDP_RESEND_EVERY));
+        if (dirty || resend) && self.inner.connected.get() {
+            // A new number each time: the server drops a repeated one as a duplicate.
             let seq = self.inner.seq.get().wrapping_add(1);
             self.inner.seq.set(seq);
-            let _ = self
-                .inner
-                .outgoing
-                .send(Message::binary(encode_state(seq, &self.inner.state.get())));
+            self.inner.state_sent.set(Some(now));
+            self.send_frame(encode_state(seq, &self.inner.state.get()));
+        }
+        // Over UDP the server learns what this client has from the datagrams;
+        // with nothing else to send, one that only acknowledges.
+        let link = self.inner.udp.borrow().clone();
+        if let (Some(link), Some(applied)) = (link, self.inner.applied.get()) {
+            if link.sent_ack.get() != applied {
+                link.send(&[], applied);
+            }
         }
     }
 

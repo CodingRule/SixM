@@ -1,9 +1,9 @@
 # UDP transport
 
 > [!NOTE]
-> This is a design note for [#6](https://github.com/CodingRule/SixM/issues/6). Nothing in it is merged yet; an
-> implementation follows in its own pull request. It builds on the delta snapshots of #30 and the shared entities of
-> #24.
+> This is a design note for [#6](https://github.com/CodingRule/SixM/issues/6). **It is implemented** (protocol 6):
+> the wire format is in [protocol.md](protocol.md#datagrams). Two things changed while building it, and are below:
+> client datagrams carry a type byte, and states are repeated over UDP. It builds on #30 and #24.
 
 Everything goes over one WebSocket today, which is TCP. TCP delivers every byte, in order. When a packet is lost, the
 bytes behind it wait for the retransmission, often 200 ms or more, and arrive together. For a position that is

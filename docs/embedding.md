@@ -71,6 +71,7 @@ void every_frame(void) {
 | `sixm_client_set_state(client, state)` | Where the local player is. Sent on the next tick, only when changed |
 | `sixm_client_players(client, out, capacity)` | The other players and, for those in range, their states, smoothed for drawing (see [scripting.md](scripting.md#local-player-and-others-client)) |
 | `sixm_client_local_id(client)`, `sixm_client_ping(client)` | This player's id; the round trip in milliseconds |
+| `sixm_client_uses_udp(client)` | `1` when positions and snapshots go over UDP now, `0` over the WebSocket |
 | `sixm_client_emit(client, event, args_json)` | Send an event to the server (`TriggerServerEvent`) |
 | `sixm_client_trigger(client, event, args_json)` | Send an event to the client-side scripts (`TriggerEvent`): a key press, a spawn |
 | `sixm_client_command(client, line)` | Run a command line as if the player typed it |
@@ -113,6 +114,9 @@ Return anything other than `SIXM_OK` and the script's call fails with an error i
 - **Struct sizes.** Set `struct_size` in `sixm_options` and `sixm_callbacks`. `sixm_client_create` returns null if
   either is smaller than the library expects. The vehicle, seat and voice callbacks came later in ABI 2: a host
   built before them passes a smaller `sixm_callbacks`, which is accepted, and they stay unset.
+- **`udp`** (`1`) lets the client use the server's UDP port for positions and snapshots ([transport.md](transport.md)).
+  It is `0`, WebSocket only, in a host that leaves it zeroed, so hosts built before it behave as they did.
+  `sixm_client_uses_udp` says whether the connection uses it now.
 - **`allow_natives`** lets the server's scripts call natives. A script writes its own signatures and a wrong one
   can crash the game. Leave it `0` unless the player chose to trust the server.
 - **Your callback is the last word.** SixM cannot tell what an id does. Refuse ids you do not know, and refuse

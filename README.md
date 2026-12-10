@@ -76,7 +76,7 @@ list are at <https://codingrule.github.io/SixM/>.
 | 🧪 | Embeddable client | `sixm.dll` / `libsixm.so` with a C header, for a program hooked into the game. Tested from Rust and C, **not in the game**. See [docs/embedding.md](docs/embedding.md) |
 | ✅ | Standalone executables | Native `sixm-server` and `sixm-client` binaries for Windows and Linux (about 4 MB and 2 MB on Windows). The Linux build is built in CI and has not been run on a real host yet |
 | ❌ | In-game client | Not started. SixM needs its own host inside the game (loader, script thread, native calls); it does not use other projects' hooks. Nothing shows other players in the world |
-| ❌ | UDP transport | Transport is WebSocket over TCP for now |
+| 🧪 | UDP transport | States and snapshots go in UDP datagrams beside the WebSocket, which keeps events and the handshake and takes over when UDP cannot get through. Tested through a proxy that loses, duplicates and reorders datagrams, **not on the internet yet**. See [docs/transport.md](docs/transport.md) |
 | ❌ | Entity ownership, vehicles, state bags | Only player state is synced |
 | ❌ | Server-authoritative validation | Client-reported state is sanity-checked, not validated against game rules |
 | ❌ | UI layer, permissions, hot-reload | See the [roadmap](#roadmap) |
@@ -366,7 +366,7 @@ same, so the mental model carries over. The game-facing parts do not exist yet.
 | State bags | **Not available** | On the roadmap |
 | ACL / `add_ace` | **Not available** | On the roadmap |
 | Lua 5.4, JavaScript, C# runtimes | **Lua 5.4 only** | Lua 5.4, as in FiveM. There is no JavaScript or C# runtime |
-| UDP (ENet) transport | **WebSocket over TCP** | UDP is on the roadmap |
+| UDP (ENet) transport | **WebSocket, plus UDP datagrams** | Positions and snapshots over UDP, the rest over the WebSocket. Not ENet |
 
 Existing FiveM resources will not run unmodified: SixM has no table of native names, and there is no NUI or
 framework layer to call into.
@@ -390,7 +390,7 @@ framework layer to call into.
 - [ ] Showing remote players in the world
 - [ ] Velocity and state flags read from the game
 - [ ] Launcher builds for Linux, an installer, automatic updates
-- [ ] UDP transport ([#6](https://github.com/CodingRule/SixM/issues/6)). Design: [docs/transport.md](docs/transport.md)
+- [x] UDP beside the WebSocket for states and snapshots, protocol version 6. See [docs/transport.md](docs/transport.md)
 - [x] Vehicles made by server scripts and streamed to clients, protocol version 4. See [docs/scripting.md](docs/scripting.md#vehicles)
 - [x] Entity ownership (one player simulates each vehicle) and seats, protocol version 5. See [docs/vehicles.md](docs/vehicles.md)
 - [x] Vehicles and seats in the C interface for embedding. See [docs/embedding.md](docs/embedding.md#vehicles)

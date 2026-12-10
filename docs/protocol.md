@@ -1,6 +1,6 @@
 # Wire protocol
 
-This document describes protocol version **5**, as implemented in
+This document describes protocol version **6**, as implemented in
 [`crates/sixm-protocol/src/lib.rs`](../crates/sixm-protocol/src/lib.rs). That file is the source of truth; if the two
 disagree, the code wins and this page has a bug. The server-side rules (timeouts, rate limits, close codes) are in
 [`crates/sixm-server/src/core.rs`](../crates/sixm-server/src/core.rs).
@@ -15,6 +15,8 @@ else changed. Version 1 clients (SixM 0.1 and 0.2) are refused with a `reject` t
 
 - One WebSocket connection per player, opened with an HTTP upgrade request for `/` or `/ws`.
 - Default port **30120** (TCP). The same port serves the HTTP endpoints.
+- The same port number on **UDP** carries datagrams beside the WebSocket, when the server offers it: the client's
+  states and the server's snapshots, see [Datagrams](#datagrams). Everything else stays on the WebSocket.
 - **Text frames** carry JSON control messages.
 - **Binary frames** carry entity state. They are sent many times per second, so they are packed tightly.
 - All multi-byte binary fields are **little-endian**.
@@ -24,7 +26,7 @@ else changed. Version 1 clients (SixM 0.1 and 0.2) are refused with a `reject` t
 
 | Constant | Value | Meaning |
 |---|---|---|
-| `PROTOCOL_VERSION` | `2` | Sent by the client in `hello` |
+| `PROTOCOL_VERSION` | `6` | Sent by the client in `hello` |
 | `DEFAULT_PORT` | `30120` | |
 | `MAX_NAME_LENGTH` | `32` | Player names are cut to this many characters |
 | `MAX_EVENT_NAME_LENGTH` | `128` | Maximum event name length, in UTF-16 code units. An empty name is invalid too |
@@ -52,6 +54,7 @@ message.
 | `event` | `name`, `args` (array, optional) | Trigger a net event on the server |
 | `ping` | `ts` (number) | Latency probe. The server echoes `ts` back |
 | `seat` | `vehicle`, `seat` | Sit in `seat` of shared entity `vehicle` (`0` is the driver's), or get out with `vehicle` `0`. Shares the event budget |
+| `udp` | `ok` (boolean) | Whether binding the UDP side channel worked ([Datagrams](#datagrams)). With `true` the server sends snapshots in datagrams; with `false` it uses the WebSocket for the rest of the connection. Shares the event budget |
 
 The server reads at most 64 characters of `build` and 4096 of `token`. `token` is carried through the handshake but
 nothing uses it yet.
@@ -60,7 +63,7 @@ nothing uses it yet.
 
 | `t` | Fields | Purpose |
 |---|---|---|
-| `welcome` | `id`, `name`, `serverName`, `tickRate`, `maxPlayers`, `players`, `resources` | Handshake accepted |
+| `welcome` | `id`, `name`, `serverName`, `tickRate`, `maxPlayers`, `players`, `resources`, `udp` (optional) | Handshake accepted |
 | `reject` | `reason` | Handshake refused. The connection is closed after it |
 | `join` | `id`, `name` | Another player joined |
 | `leave` | `id`, `reason` | A player left |
@@ -83,6 +86,7 @@ Fields of `welcome`:
 | `maxPlayers` | integer | Number of player slots |
 | `players` | `[{ id, name }]` | Everyone already connected, not including the receiver |
 | `resources` | `[{ name, scripts: [{ file, code }] }]` | The client scripts of every started resource that has any, as source text |
+| `udp` | `{ key }`, optional | Present when the server takes datagrams. `key` is 64 random bits as 16 hex digits, new for each connection: see [Datagrams](#datagrams) |
 
 ### Player names
 
@@ -94,7 +98,7 @@ refuses a `hello` whose name is empty after sanitising.
 
 1. The client opens the WebSocket and sends `hello` as its first frame. A connection that has not sent it within
    5 seconds is rejected.
-2. The server answers `reject` when the first frame is not a `hello`, `proto` is not `5`, the name is empty after
+2. The server answers `reject` when the first frame is not a `hello`, `proto` is not `6`, the name is empty after
    sanitising, the server is full, or a resource refuses the player in its `playerConnecting` handler. A resource
    may also defer the decision; an unanswered deferral is rejected after 10 seconds.
 3. Otherwise the server answers `welcome`, sends `join` to the other players, and starts including the new player in
@@ -207,10 +211,11 @@ Header:
 |---:|---:|---|---|---|
 | 0 | 1 | uint8 | type | Always `2` |
 | 1 | 4 | uint32 | `tick` | Server tick the snapshot was taken on (the low 32 bits of the tick counter) |
-| 5 | 2 | uint16 | `count` | Number of entries, N |
+| 5 | 4 | uint32 | `base` | The tick of the snapshot this one is written against, or `0` for none |
+| 9 | 2 | uint16 | `count` | Number of entries, N |
 
 Followed by N entries, one after the other. An entry carries only the fields of the entity that changed since the
-previous snapshot sent to the same client:
+snapshot `base` names:
 
 | Size | Type | Field | Present when |
 |---:|---|---|---|
@@ -224,15 +229,16 @@ previous snapshot sent to the same client:
 | 3 | uint16, uint8 | `vehicle`, `seat`: the vehicle the player sits in (`0`: none) and the seat in it | bit 5 (`0x20`) |
 
 The fields that are present follow the mask in this order. A field that is left out keeps the value the client got
-for that entity in the previous snapshot. So an entity that has not changed is 3 bytes, and a full entry is 44.
+for that entity in the base snapshot. So an entity that has not changed is 3 bytes, and a full entry is 44.
 
-- An entity that was not in the previous snapshot sent to this client has every bit set (`0x3F`): the client has
-  nothing to start from.
+- An entity that was not in the base snapshot has every bit set (`0x3F`): the client has nothing to start from.
 - `vehicle` and `seat` are the server's: they come from the seats it gave (`seat` below), never from a `STATE`
   frame.
-- The baseline is the previous snapshot **sent**: the server does not skip one without keeping its baseline, and a
-  WebSocket delivers frames in order, so the client always holds the state the server wrote against. A client
-  decodes each snapshot against the full states it decoded from the one before.
+- The base is a snapshot the client is known to have. Over the WebSocket, which loses nothing, that is the previous
+  snapshot sent. Over UDP it is the newest one the client acknowledged ([Datagrams](#datagrams)), so a lost datagram
+  costs bytes in the next snapshot rather than a stall. Both sides keep their last 32 snapshots (`HISTORY_LENGTH`).
+- A client decodes each snapshot against the one `base` names, or against nothing for `0`. It drops a snapshot whose
+  base it no longer has, and one that is not newer than the last it applied (a late datagram).
 - Fields are compared bit for bit, so a value that changes even slightly is sent, exactly as it is.
 
 After the players come the **shared entities** (vehicles, see [vehicles.md](vehicles.md)): a `uint16` count, M, then
@@ -301,11 +307,12 @@ A snapshot holds only the entities relevant to the receiving client:
 ### Worked example
 
 The first snapshot with player 3 in it, and no shared entity in range, carries every field of the player, then an
-empty entities part: 7 + 44 + 2 = 53 bytes:
+empty entities part: 11 + 44 + 2 = 57 bytes:
 
 ```
 02              type = SNAPSHOT
 2A 00 00 00     tick = 42
+00 00 00 00     base = none
 01 00           count = 1
 03 00           id = 3
 3F              mask = every field
@@ -322,11 +329,12 @@ empty entities part: 7 + 44 + 2 = 53 bytes:
 00 00           entities: count = 0
 ```
 
-If player 3 then only moves along x, the next snapshot is 7 + 15 + 2 = 24 bytes:
+If player 3 then only moves along x, the next snapshot is 11 + 15 + 2 = 28 bytes:
 
 ```
 02              type = SNAPSHOT
 2B 00 00 00     tick = 43
+2A 00 00 00     base = 42
 01 00           count = 1
 03 00           id = 3
 01              mask = position
@@ -359,6 +367,37 @@ The owner field is not sent: the server knows it. The server:
 
 Who owns what, and when it changes hands, is described in [vehicles.md](vehicles.md#ownership). A new owner that has
 not reported within 2 seconds loses the entity and is not given it again for 10 seconds.
+
+## Datagrams
+
+A server with UDP on (`sv_udp`, the default) takes datagrams on its TCP endpoint's address and port, and says so in
+`welcome` with a key. Why the transport is split this way, and the choices behind it, are in
+[transport.md](transport.md). Every datagram starts with that key (8 bytes, little-endian) and a type byte:
+
+| Type | Direction | Then | Size |
+|---|---|---|---|
+| `0x10` bind | client → server | zeros | 64 bytes in all |
+| `0x11` bind ack | server → client | nothing | 9 |
+| `0x13` data | client → server | `seq` uint32, `ack` uint32, then one `STATE` or `ENTITY_STATE` frame, or nothing | 17 + frame |
+| `0x02` (`SNAPSHOT`) | server → client | the rest of one snapshot frame | 8 + frame |
+| `0x12` piece | server → client | `tick` uint32, piece uint8, count uint8, then up to 1185 bytes of a snapshot frame | at most 1200 |
+
+1. The client sends a bind from its UDP socket every 250 ms until it gets a bind ack, for at most 3 seconds. Then it
+   sends `{ "t": "udp", "ok": true }` on the WebSocket, or `ok: false` and stays on the WebSocket.
+2. The server binds the player to the bind's source address and answers it. It answers nothing else, and nothing to
+   an unknown key, so the port cannot be used to reflect traffic. Binds closer together than 100 ms are dropped.
+3. While bound, the client binds again every 5 seconds, which keeps a NAT mapping open; a player moves to a new
+   address only through a bind. A rebind unanswered for 3 seconds ends UDP for the connection (`ok: false`).
+4. From a bound client the server takes data datagrams from its address only, and only with a `seq` newer than the
+   last one (serial-number order). `ack` is the tick of the newest snapshot the client applied; a client with nothing
+   else to send sends a data datagram with no frame when it applied a new snapshot.
+5. Over UDP nobody sends a lost state again, so the client repeats its state every tick for 0.5 s after a change, and
+   sends it once a second when it does not change. Owned entities are repeated the same way.
+6. A snapshot over 1192 bytes is split into pieces. The client puts them back together and drops a snapshot that
+   misses one. One that would need more than 32 pieces goes on the WebSocket.
+
+The frames inside are the ones above and go through the same checks. Datagrams are not encrypted; a client that
+connects with `wss://` does not use UDP unless asked to.
 
 ### What it costs
 

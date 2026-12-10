@@ -170,7 +170,9 @@ typedef struct sixm_options {
     uint8_t     allow_natives;     /* non-zero: the server's scripts may call natives. A script
                                       writes the signature itself and a wrong one can crash
                                       the game: turn it on only for servers the player trusts */
-    uint8_t     reserved[3];
+    uint8_t     udp;               /* non-zero: try UDP after joining (docs/transport.md);
+                                      0, as in a host built before it: WebSocket only */
+    uint8_t     reserved[2];
     const char* host;              /* NULL: 127.0.0.1 */
     const char* name;              /* player name; NULL: "Player" */
     const char* build;             /* names your program in the server's log; may be NULL */
@@ -199,6 +201,7 @@ size_t sixm_client_last_error(const sixm_client* client, char* buffer, size_t ca
 
 uint16_t sixm_client_local_id(const sixm_client* client); /* 0 while not connected */
 int32_t  sixm_client_ping(const sixm_client* client);     /* milliseconds, -1 when unknown */
+int      sixm_client_uses_udp(const sixm_client* client); /* 1: positions go over UDP now */
 
 /* Where the local player is. Sent on the next tick, and only when changed.
    SIXM_E_INVALID_ARG for a state holding NaN or infinity. */

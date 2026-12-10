@@ -227,7 +227,10 @@ pub struct SixmOptions {
     pub run_scripts: u8,
     /// Non-zero: let the server's scripts call natives (`InvokeNative`).
     pub allow_natives: u8,
-    pub reserved: [u8; 3],
+    /// Non-zero: try the server's UDP side channel after joining
+    /// (docs/transport.md). Zero, as in a host built before it: WebSocket only.
+    pub udp: u8,
+    pub reserved: [u8; 2],
     /// Server address. Null means 127.0.0.1.
     pub host: *const c_char,
     /// Player name. Null means "Player".
@@ -528,6 +531,7 @@ pub unsafe extern "C" fn sixm_client_create(
                 None => format!("sixm-embed/{}", env!("CARGO_PKG_VERSION")),
             },
             secure: options.secure != 0,
+            udp: options.udp != 0,
             run_scripts: options.run_scripts != 0,
             allow_natives: options.allow_natives != 0,
         };
@@ -697,6 +701,18 @@ pub unsafe extern "C" fn sixm_client_send_voice(
             _ => SIXM_E_NOT_CONNECTED,
         }
     })
+}
+
+/// 1 when states and snapshots go over UDP now, 0 when over the WebSocket.
+///
+/// # Safety
+/// `client` as above.
+#[no_mangle]
+pub unsafe extern "C" fn sixm_client_uses_udp(client: *const SixmClient) -> c_int {
+    // SAFETY: guaranteed by the caller.
+    unsafe { handle(client) }
+        .and_then(|c| c.shared.client())
+        .map_or(0, |c| c_int::from(c.uses_udp()))
 }
 
 /// Tell the client where the local player is. It is sent on the next tick,

@@ -379,3 +379,13 @@ fn apply_config_reads_the_seat_reach() {
     assert_eq!(bad.settings.entity_reach, None);
     assert!(bad.errors[0].message.contains("sv_entityReach"));
 }
+
+#[test]
+fn apply_config_reads_whether_to_take_udp() {
+    assert_eq!(settings_of("sv_udp false\n").udp, Some(false));
+    assert_eq!(settings_of("sv_udp 1\n").udp, Some(true));
+    assert_eq!(settings_of("sv_hostname x\n").udp, None);
+    let bad = apply_config(&parse_config("sv_udp maybe\n").commands);
+    assert_eq!(bad.settings.udp, None);
+    assert!(bad.errors[0].message.contains("sv_udp"));
+}

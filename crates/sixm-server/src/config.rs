@@ -51,6 +51,8 @@ pub struct Settings {
     pub max_entity_speed: Option<f32>,
     /// How near a player must be to a vehicle to take a seat (`sv_entityReach`).
     pub entity_reach: Option<f32>,
+    /// Take datagrams on the UDP port too (`sv_udp`).
+    pub udp: Option<bool>,
     /// Proxies whose `X-Forwarded-For` is believed, by address.
     pub trusted_proxies: Option<Vec<std::net::IpAddr>>,
     pub tags: Option<Vec<String>>,
@@ -321,6 +323,17 @@ fn apply_setting(settings: &mut Settings, key: &str, value: &str) -> Option<Resu
                 "sv_voicedistance must be a number (got \"{value}\")"
             )),
         },
+        "sv_udp" => match value.trim() {
+            "1" | "true" | "on" | "yes" => {
+                settings.udp = Some(true);
+                Ok(())
+            }
+            "0" | "false" | "off" | "no" => {
+                settings.udp = Some(false);
+                Ok(())
+            }
+            _ => Err(format!("sv_udp must be true or false (got \"{value}\")")),
+        },
         "sv_proxies" => {
             let mut proxies = Vec::new();
             for part in value.split([',', ' ']).filter(|p| !p.trim().is_empty()) {
@@ -435,6 +448,7 @@ fn is_setting_convar(key: &str) -> bool {
             | "sv_voicedistance"
             | "sv_maxentityspeed"
             | "sv_entityreach"
+            | "sv_udp"
             | "sv_proxies"
             | "sv_master"
             | "sv_listing_address"
