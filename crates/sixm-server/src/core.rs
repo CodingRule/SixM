@@ -396,6 +396,11 @@ impl Server {
         self.inner.name.clone()
     }
 
+    /// The address it listens on, as configured: `0.0.0.0` for every address.
+    pub fn host(&self) -> String {
+        self.inner.host.clone()
+    }
+
     /// Current tick counter; 0 until the first tick has run.
     pub fn tick(&self) -> u64 {
         self.inner.tick.get()
