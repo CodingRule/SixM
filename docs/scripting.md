@@ -14,6 +14,7 @@ client (today, the headless client). Each resource gets its own Lua runtime on e
 - [Built-in events](#built-in-events)
 - [Players (server)](#players-server)
 - [Local player and others (client)](#local-player-and-others-client)
+- [Routing buckets (server)](#routing-buckets-server)
 - [Commands](#commands)
 - [Convars](#convars)
 - [Exports](#exports)
@@ -329,7 +330,7 @@ refused and counts as a strike.
 | `playerLeftVehicle` | S | `player`, `id`, `seat`: they got out, a script took them out, the vehicle went away or they left |
 | `enteredVehicle` | C | `id`, `seat`: this player sits there now |
 | `leftVehicle` | C | `id`: this player got out of it |
-| `seatRefused` | C | `id`, `seat`, `reason`: `"no such vehicle"`, `"no such seat"`, `"too far"` or `"seat taken"` |
+| `seatRefused` | C | `id`, `seat`, `reason`: `"no such vehicle"`, `"no such seat"`, `"too far"`, `"seat taken"` or `"in another routing bucket"` |
 
 **Seats.** Seats are numbered from 0, the driver's, to 15. A player takes one within `sv_entityReach` (5 m) of the
 vehicle, if nobody sits in it. The driver owns the vehicle while driving.
@@ -342,6 +343,50 @@ local car = CreateVehicle('0x0000000012345678', 100.0, 200.0, 30.0, 90.0)
 for _, id in ipairs(GetAllVehicles()) do
   local pos = GetEntityCoords(id)
   print(id, pos.x, pos.y, pos.z, GetEntityHeading(id))
+end
+```
+
+## Routing buckets (server)
+
+A routing bucket is a separate copy of the world on the same server: an apartment interior, a garage, a cell, a
+race. Every player and every vehicle is in one bucket, a number; everyone starts in bucket `0`. A player sees, and
+is seen by, only the players and vehicles in their own bucket.
+
+| Function | Avail. | Returns |
+|---|:-:|---|
+| `GetPlayerRoutingBucket(id)` | S | The player's bucket, or `nil` for an unknown id |
+| `SetPlayerRoutingBucket(id, bucket)` | S | Moves the player to `bucket`. `false` for an unknown id |
+| `GetEntityRoutingBucket(id)` | S | The vehicle's bucket, or `nil` for an unknown id |
+| `SetEntityRoutingBucket(id, bucket)` | S | Moves the vehicle to `bucket`. `false` for an unknown id |
+
+A bucket is a whole number from `0` to `4294967295`; anything else raises an error. A move takes effect at once:
+
+- **What a player sees.** From the next snapshot the player has only the players and vehicles of their new bucket,
+  and the ones they left disappear from their world.
+- **Seats.** Nobody sits in a vehicle in another bucket. A player who moves without their vehicle gets out of it,
+  and so does everyone left behind in a vehicle that moves. Move the vehicle first, then its occupants, and seat
+  them again.
+- **Owners.** Only a player in a vehicle's bucket simulates it. A vehicle whose owner is now elsewhere goes back
+  to the server, and the usual rules hand it to someone in its bucket on the next tick. `SetEntityOwner` refuses a
+  player in another bucket.
+
+Buckets separate what is streamed, nothing else. Events, `TriggerClientEvent(-1, ...)`, chat, commands, convars and
+`GetPlayers()` still reach every player, whatever their bucket. Filter by bucket in the script when that matters.
+Clients are not told their bucket.
+
+```lua
+-- Into a private interior with their car, and back out
+local function enterGarage(player, car)
+  local bucket = 1000 + player
+  SetEntityRoutingBucket(car, bucket)
+  SetPlayerRoutingBucket(player, bucket)
+  SetPlayerIntoVehicle(player, car, 0)
+end
+
+local function leaveGarage(player, car)
+  SetEntityRoutingBucket(car, 0)
+  SetPlayerRoutingBucket(player, 0)
+  SetPlayerIntoVehicle(player, car, 0)
 end
 ```
 

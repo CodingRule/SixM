@@ -70,7 +70,7 @@ nothing uses it yet.
 | `own` | `id`, `epoch` | The client now simulates shared entity `id`. It starts from that entity's state in the next snapshot and reports it in `ENTITY_STATE` frames carrying `epoch` |
 | `disown` | `id` | The client no longer simulates shared entity `id` |
 | `seated` | `vehicle`, `seat` | Where this player sits now; `vehicle` `0` means nowhere. Sent after a granted `seat`, when a script seats or unseats the player, and when their vehicle goes away |
-| `seat_refused` | `vehicle`, `seat`, `reason` | A `seat` request was refused: `"no such vehicle"`, `"no such seat"` (seats are 0 to 15), `"too far"` (further than `sv_entityReach`) or `"seat taken"` |
+| `seat_refused` | `vehicle`, `seat`, `reason` | A `seat` request was refused: `"no such vehicle"`, `"no such seat"` (seats are 0 to 15), `"too far"` (further than `sv_entityReach`), `"seat taken"` or `"in another routing bucket"` (the player and the vehicle are in different routing buckets) |
 
 Fields of `welcome`:
 

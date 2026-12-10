@@ -2271,6 +2271,155 @@ fn a_player_who_leaves_frees_their_seat() {
     });
 }
 
+// ------------------------------------------------------------- routing buckets
+
+/// The players and entities in `client`'s latest snapshot.
+fn last_seen(client: &Client) -> Option<(Vec<u16>, Vec<u16>)> {
+    client.decoded().last().map(|s| {
+        (
+            s.players.iter().map(|(id, _)| *id).collect(),
+            s.entities.iter().map(|(id, _)| *id).collect(),
+        )
+    })
+}
+
+#[test]
+fn players_and_entities_in_another_routing_bucket_are_not_seen() {
+    run(async {
+        let (server, port) = start(ServerOptions {
+            tick_rate: 100,
+            ..options()
+        })
+        .await;
+        let car = server.create_entity("test", 1, [0.0; 3], 0.0).unwrap();
+        let a = Client::join(port, "A").await;
+        let b = Client::join(port, "B").await;
+        a.state(1, at(1.0, 0.0, 0.0));
+        b.state(1, at(2.0, 0.0, 0.0));
+        until("both in bucket 0", || {
+            last_seen(&a).filter(|seen| *seen == (vec![b.id], vec![car]))
+        })
+        .await;
+        assert_eq!(server.player_routing_bucket(a.id), Some(0));
+
+        // B goes into bucket 7: A and the car no longer see each other with B.
+        assert!(server.set_player_routing_bucket(b.id, 7));
+        assert_eq!(server.player_routing_bucket(b.id), Some(7));
+        until("A alone with the car", || {
+            last_seen(&a).filter(|seen| *seen == (vec![], vec![car]))
+        })
+        .await;
+        until("B alone", || {
+            last_seen(&b).filter(|seen| *seen == (vec![], vec![]))
+        })
+        .await;
+
+        // The car follows B: now B sees it and A does not.
+        assert!(server.set_entity_routing_bucket(car, 7));
+        assert_eq!(server.entity_routing_bucket(car), Some(7));
+        until("the car with B", || {
+            last_seen(&b).filter(|seen| *seen == (vec![], vec![car]))
+        })
+        .await;
+        until("the car gone for A", || {
+            last_seen(&a).filter(|seen| *seen == (vec![], vec![]))
+        })
+        .await;
+
+        // A joins them.
+        assert!(server.set_player_routing_bucket(a.id, 7));
+        until("together again", || {
+            last_seen(&a).filter(|seen| *seen == (vec![b.id], vec![car]))
+        })
+        .await;
+        assert!(!server.set_player_routing_bucket(999, 1));
+        assert!(!server.set_entity_routing_bucket(999, 1));
+        assert_eq!(server.player_routing_bucket(999), None);
+        assert_eq!(server.entity_routing_bucket(999), None);
+    });
+}
+
+#[test]
+fn an_entity_is_simulated_and_sat_in_only_from_its_own_routing_bucket() {
+    run(async {
+        let (server, port) = start(ServerOptions {
+            tick_rate: 100,
+            ..options()
+        })
+        .await;
+        let car = server.create_entity("test", 1, [0.0; 3], 0.0).unwrap();
+        let near = Client::join(port, "Near").await;
+        let other = Client::join(port, "Other").await;
+        near.state(1, at(1.0, 0.0, 0.0));
+        other.state(1, at(5.0, 0.0, 0.0));
+        let epoch = owns(&near, car).await;
+        near.send_binary(encode_entity_state(car, epoch, &entity_at(0.0, 0.0)));
+
+        // Near leaves for bucket 2: the car goes to Other, who stayed with it.
+        assert!(server.set_player_routing_bucket(near.id, 2));
+        near.next("disown").await;
+        owns(&other, car).await;
+
+        // Near cannot sit in it, nor be made its owner, from there.
+        ask_seat(&near, car, 1);
+        assert_eq!(
+            near.next("seat_refused").await["reason"],
+            "in another routing bucket"
+        );
+        assert_eq!(
+            server.seat_player(near.id, car, 1),
+            Err("in another routing bucket")
+        );
+        assert!(!server.set_entity_owner(car, near.id));
+    });
+}
+
+#[test]
+fn changing_routing_bucket_gets_people_out_of_vehicles_left_behind() {
+    run(async {
+        let (server, port) = start(ServerOptions {
+            tick_rate: 100,
+            ..options()
+        })
+        .await;
+        let car = server.create_entity("test", 1, [0.0; 3], 0.0).unwrap();
+        let van = server
+            .create_entity("test", 1, [3.0, 0.0, 0.0], 0.0)
+            .unwrap();
+        let driver = Client::join(port, "Driver").await;
+        let passenger = Client::join(port, "Passenger").await;
+        assert_eq!(server.seat_player(driver.id, car, 0), Ok(()));
+        assert_eq!(server.seat_player(passenger.id, van, 1), Ok(()));
+        driver.next("seated").await;
+        passenger.next("seated").await;
+
+        // The driver goes elsewhere without the car: out of it.
+        assert!(server.set_player_routing_bucket(driver.id, 1));
+        assert_eq!(driver.next("seated").await["vehicle"], 0);
+        assert_eq!(server.seat_of(driver.id), None);
+        assert_eq!(
+            server.entity(car).unwrap().owner,
+            0,
+            "nobody here drives it"
+        );
+
+        // The van goes elsewhere without its passenger: out of it too.
+        assert!(server.set_entity_routing_bucket(van, 1));
+        assert_eq!(passenger.next("seated").await["vehicle"], 0);
+        assert!(server.occupants(van).is_empty());
+
+        // Vehicle first, then its driver: they can sit in it again over there.
+        assert!(server.set_entity_routing_bucket(car, 1));
+        assert_eq!(server.seat_player(driver.id, car, 0), Ok(()));
+        assert!(server.set_player_routing_bucket(passenger.id, 1));
+        assert_eq!(server.seat_player(passenger.id, car, 1), Ok(()));
+        assert_eq!(
+            server.occupants(car),
+            vec![(0, driver.id), (1, passenger.id)]
+        );
+    });
+}
+
 // ------------------------------------------------------------------------ bans
 
 /// A ban file in a folder of its own under the system's temporary directory.

@@ -64,6 +64,10 @@ Every entity has exactly one of:
 | The owner goes far from it (more than half the stream distance) while nobody drives it | The nearest player in range, if one is clearly nearer (say, by 10 m) than the owner; otherwise it stays |
 | Nobody is in range of a server-owned entity | Nobody: it stays with the server, parked |
 | A script sets it | Whoever the script names (`SetEntityOwner`) |
+| The owner or the entity changes routing bucket | The server; then the rules above, among the players in the entity's bucket |
+
+Only players in the entity's routing bucket count in any of these rules, and only they can sit in it
+([scripting.md](scripting.md#routing-buckets-server)).
 
 The driver rule wins over the distance rules, so the car a player drives is always theirs. The margin in the
 distance rule keeps ownership from bouncing between two players standing at the same distance.
