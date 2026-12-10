@@ -10,7 +10,7 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use sixm_protocol::{
-    decode_snapshot, encode_state, ClientResource, ClientScript, EntityState,
+    decode_snapshot, encode_state, Baseline, ClientResource, ClientScript, EntityState,
     MAX_EVENT_NAME_LENGTH, PROTOCOL_VERSION,
 };
 use sixm_server::{
@@ -314,12 +314,18 @@ impl Client {
     }
 
     /// Every binary frame received so far, which must all be valid snapshots.
+    /// Each is written against the one before it, so they decode in order.
     fn snapshots(&self) -> Vec<Snapshot> {
+        let mut baseline = Baseline::new();
         self.received
             .bins
             .borrow()
             .iter()
-            .map(|b| decode_snapshot(b).expect("every binary frame decodes"))
+            .map(|b| {
+                let snapshot = decode_snapshot(b, &baseline).expect("every binary frame decodes");
+                baseline = snapshot.1.iter().copied().collect();
+                snapshot
+            })
             .collect()
     }
 
@@ -523,7 +529,13 @@ fn handshake_rejects_wrong_protocol_empty_name_and_non_hello_first_frame() {
             Some(json!({ "t": "hello", "proto": PROTOCOL_VERSION + 1, "name": "X" })),
         )
         .await;
-        assert_eq!(proto, "protocol version mismatch (server 2, client 3)");
+        assert_eq!(
+            proto,
+            format!(
+                "protocol version mismatch (server {PROTOCOL_VERSION}, client {})",
+                PROTOCOL_VERSION + 1
+            )
+        );
         let proto = expect_reject(
             port,
             Some(json!({ "t": "hello", "proto": "1", "name": "X" })),
@@ -531,7 +543,7 @@ fn handshake_rejects_wrong_protocol_empty_name_and_non_hello_first_frame() {
         .await;
         assert_eq!(
             proto,
-            "protocol version mismatch (server 2, client unknown)"
+            format!("protocol version mismatch (server {PROTOCOL_VERSION}, client unknown)")
         );
 
         let empty = expect_reject(
@@ -1723,7 +1735,9 @@ fn http_info_json() {
         // The shape the 0.1 Node server sent, key order included; only the protocol number moved on.
         assert_eq!(
             res.body,
-            r#"{"server":"SixM","name":"Info <b>Box</b>","build":"9.9.9","protocol":2,"maxPlayers":12,"tickRate":25,"tags":["rp","eu"],"vars":{"gametype":"freeroam"},"resources":["chat","spawn"]}"#
+            format!(
+                r#"{{"server":"SixM","name":"Info <b>Box</b>","build":"9.9.9","protocol":{PROTOCOL_VERSION},"maxPlayers":12,"tickRate":25,"tags":["rp","eu"],"vars":{{"gametype":"freeroam"}},"resources":["chat","spawn"]}}"#
+            )
         );
     });
 }
@@ -1812,7 +1826,7 @@ fn http_status_page_is_self_contained_and_escapes_user_controlled_text() {
         assert!(html.contains("var max = 32;"));
         assert!(html.contains("players.json"));
         assert!(html.contains(&format!(
-            "<footer>SixM {} &middot; protocol 2</footer>",
+            "<footer>SixM {} &middot; protocol {PROTOCOL_VERSION}</footer>",
             env!("CARGO_PKG_VERSION")
         )));
         for external in [

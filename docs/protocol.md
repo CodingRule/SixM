@@ -1,6 +1,6 @@
 # Wire protocol
 
-This document describes protocol version **2**, as implemented in
+This document describes protocol version **3**, as implemented in
 [`crates/sixm-protocol/src/lib.rs`](../crates/sixm-protocol/src/lib.rs). That file is the source of truth; if the two
 disagree, the code wins and this page has a bug. The server-side rules (timeouts, rate limits, close codes) are in
 [`crates/sixm-server/src/core.rs`](../crates/sixm-server/src/core.rs).
@@ -41,7 +41,7 @@ JSON, is not an object, has no string `t`, has an unknown `t`, or exceeds `MAX_J
 message.
 
 ```json
-{ "t": "hello", "proto": 2, "name": "Alice", "build": "..." }
+{ "t": "hello", "proto": 3, "name": "Alice", "build": "..." }
 ```
 
 ### Client → server
@@ -89,7 +89,7 @@ refuses a `hello` whose name is empty after sanitising.
 
 1. The client opens the WebSocket and sends `hello` as its first frame. A connection that has not sent it within
    5 seconds is rejected.
-2. The server answers `reject` when the first frame is not a `hello`, `proto` is not `2`, the name is empty after
+2. The server answers `reject` when the first frame is not a `hello`, `proto` is not `3`, the name is empty after
    sanitising, the server is full, or a resource refuses the player in its `playerConnecting` handler. A resource
    may also defer the decision; an unanswered deferral is rejected after 10 seconds.
 3. Otherwise the server answers `welcome`, sends `join` to the other players, and starts including the new player in
@@ -191,7 +191,7 @@ After a player's first accepted frame, the server ignores a frame whose `seq` is
 one. "Newer" is decided with wrap-around arithmetic: less than 2³¹ ahead of the last value, so the counter may wrap
 from `0xFFFFFFFF` to `0`.
 
-### SNAPSHOT frame (server → client), 7 + 40 × N bytes
+### SNAPSHOT frame (server → client)
 
 Header:
 
@@ -201,15 +201,32 @@ Header:
 | 1 | 4 | uint32 | `tick` | Server tick the snapshot was taken on (the low 32 bits of the tick counter) |
 | 5 | 2 | uint16 | `count` | Number of entries, N |
 
-Followed by N entries of 40 bytes. Entry `i` starts at offset `7 + 40 × i`:
+Followed by N entries, one after the other. An entry carries only the fields of the entity that changed since the
+previous snapshot sent to the same client:
 
-| Offset in entry | Size | Type | Field |
-|---:|---:|---|---|
-| 0 | 2 | uint16 | `id` (entity id) |
-| 2 | 38 | EntityState | state |
+| Size | Type | Field | Present when |
+|---:|---|---|---|
+| 2 | uint16 | `id` (entity id) | Always |
+| 1 | uint8 | `mask` | Always: which fields follow |
+| 12 | float32 × 3 | `x`, `y`, `z` | bit 0 (`0x01`) of `mask` |
+| 4 | float32 | `heading` | bit 1 (`0x02`) |
+| 12 | float32 × 3 | `vx`, `vy`, `vz` | bit 2 (`0x04`) |
+| 8 | uint64 | `model` | bit 3 (`0x08`) |
+| 2 | uint16 | `flags` | bit 4 (`0x10`) |
 
-A snapshot is malformed when it is shorter than 7 bytes, the type byte is not `2`, or its length is not exactly
-`7 + 40 × count`.
+The fields that are present follow the mask in this order. A field that is left out keeps the value the client got
+for that entity in the previous snapshot. So an entity that has not changed is 3 bytes, and a full entry is 41.
+
+- An entity that was not in the previous snapshot sent to this client has every bit set (`0x1F`): the client has
+  nothing to start from.
+- The baseline is the previous snapshot **sent**: the server does not skip one without keeping its baseline, and a
+  WebSocket delivers frames in order, so the client always holds the state the server wrote against. A client
+  decodes each snapshot against the full states it decoded from the one before.
+- Fields are compared bit for bit, so a value that changes even slightly is sent, exactly as it is.
+
+A snapshot is malformed when it is shorter than 7 bytes, the type byte is not `2`, an entry is cut short, a mask
+has a bit above bit 4, an entry leaves fields out for an id the client has no state for, the same id appears twice,
+a float is not finite, or bytes are left over after the N entries.
 
 A snapshot holds only the entities relevant to the receiving client:
 
@@ -218,18 +235,19 @@ A snapshot holds only the entities relevant to the receiving client:
 - The server culls by distance, so players further away than the stream distance are left out. A receiver that has
   not reported a position yet gets no one while culling is on.
 - A player that was in the previous snapshot and is missing from this one has gone out of range (or left); the
-  client should stop showing it.
+  client should stop showing it. If it comes back, it is sent in full again.
 - The server sends nothing on a tick where the snapshot would be empty and the previous one was empty too.
 
 ### Worked example
 
-A snapshot with one entity is `7 + 40 = 47` bytes:
+The first snapshot with player 3 in it carries every field, 7 + 41 = 48 bytes:
 
 ```
 02              type = SNAPSHOT
 2A 00 00 00     tick = 42
 01 00           count = 1
 03 00           id = 3
+1F              mask = every field
 00 00 C8 42     x = 100.0
 00 00 48 43     y = 200.0
 00 00 F0 41     z = 30.0
@@ -240,6 +258,31 @@ A snapshot with one entity is `7 + 40 = 47` bytes:
 00 00 00 00 00 00 00 00     model = 0
 10 00           flags = SPRINTING
 ```
+
+If player 3 then only moves along x, the next snapshot is 7 + 15 = 22 bytes:
+
+```
+02              type = SNAPSHOT
+2B 00 00 00     tick = 43
+01 00           count = 1
+03 00           id = 3
+01              mask = position
+9A 99 C8 42     x = 100.3
+00 00 48 43     y = 200.0
+00 00 F0 41     z = 30.0
+```
+
+### What it costs
+
+`sixm-client --bots 200 --spread 50` against a local server (`sv_tickrate 20`), each bot sent the other 199:
+
+| | Per bot |
+|---|---:|
+| Protocol 2, every field every tick | 159.5 kB/s |
+| Protocol 3, bots turning and walking every tick (position, heading and velocity change) | 117.8 kB/s |
+| Protocol 3, a player standing still | 3 bytes a tick instead of 40 |
+
+The bots are a worst case: they change direction every tick. A crowd that stands, or walks straight, costs less.
 
 ## Typical session
 

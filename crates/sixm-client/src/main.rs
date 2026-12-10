@@ -280,6 +280,8 @@ struct SwarmStats {
     ping_max: i32,
     /// How many other players the average bot has in streaming range.
     streamed_avg: f64,
+    /// Snapshot bytes the connected bots have received, all together.
+    snapshot_bytes: u64,
 }
 
 fn swarm_stats(bots: &[(Client, Rc<Bot>)]) -> SwarmStats {
@@ -297,6 +299,7 @@ fn swarm_stats(bots: &[(Client, Rc<Bot>)]) -> SwarmStats {
             ping_count += 1;
             stats.ping_max = stats.ping_max.max(ping);
         }
+        stats.snapshot_bytes += client.snapshot_bytes();
         streamed += client
             .players()
             .iter()
@@ -363,13 +366,21 @@ async fn run_swarm(args: Args, seed: u64) -> ExitCode {
 
     let mut report = tokio::time::interval(Duration::from_secs(5));
     report.tick().await;
+    let mut last = (swarm_stats(&bots).snapshot_bytes, Instant::now());
     loop {
         tokio::select! {
             _ = report.tick() => {
                 let s = swarm_stats(&bots);
+                // Snapshot traffic per bot over the last report, in kB/s.
+                let seconds = last.1.elapsed().as_secs_f64().max(0.001);
+                let per_bot = s.snapshot_bytes.saturating_sub(last.0) as f64
+                    / seconds
+                    / s.connected.max(1) as f64
+                    / 1000.0;
+                last = (s.snapshot_bytes, Instant::now());
                 println!(
-                    "bots: {} connected, {} dropped | ping avg {:.1} ms, max {} ms | each sees {:.1} player(s)",
-                    s.connected, s.dropped, s.ping_avg, s.ping_max, s.streamed_avg
+                    "bots: {} connected, {} dropped | ping avg {:.1} ms, max {} ms | each sees {:.1} player(s), receives {:.1} kB/s",
+                    s.connected, s.dropped, s.ping_avg, s.ping_max, s.streamed_avg, per_bot
                 );
                 if s.connected == 0 {
                     println!("every bot was dropped");

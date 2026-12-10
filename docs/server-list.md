@@ -102,7 +102,7 @@ optionally with `"address": "play.example.com:443"` and `"secure": true`. The an
   "servers": [
     {
       "address": "203.0.113.5:30120", "secure": false,
-      "name": "My Server", "build": "0.4.0", "protocol": 2,
+      "name": "My Server", "build": "0.4.0", "protocol": 3,
       "clients": 3, "maxClients": 32,
       "tags": ["rp"], "vars": {}, "resources": ["chat"], "age": 12
     }
