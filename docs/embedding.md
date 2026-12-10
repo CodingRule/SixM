@@ -69,7 +69,7 @@ void every_frame(void) {
 | `sixm_client_status(client)` | `CONNECTING`, `CONNECTED`, `DISCONNECTED` or `FAILED` |
 | `sixm_client_last_error(client, buffer, capacity)` | Why it failed or was disconnected |
 | `sixm_client_set_state(client, state)` | Where the local player is. Sent on the next tick, only when changed |
-| `sixm_client_players(client, out, capacity)` | The other players and, for those in range, their states |
+| `sixm_client_players(client, out, capacity)` | The other players and, for those in range, their states, smoothed for drawing (see [scripting.md](scripting.md#local-player-and-others-client)) |
 | `sixm_client_local_id(client)`, `sixm_client_ping(client)` | This player's id; the round trip in milliseconds |
 | `sixm_client_emit(client, event, args_json)` | Send an event to the server (`TriggerServerEvent`) |
 | `sixm_client_trigger(client, event, args_json)` | Send an event to the client-side scripts (`TriggerEvent`): a key press, a spawn |

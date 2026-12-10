@@ -61,8 +61,7 @@ Most open work needs no game files at all:
 
 - the [issues labelled `help wanted`](https://github.com/CodingRule/SixM/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22)
   and [`good first issue`](https://github.com/CodingRule/SixM/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
-- networking: UDP transport ([#6](https://github.com/CodingRule/SixM/issues/6)), interpolation
-  ([#7](https://github.com/CodingRule/SixM/issues/7)), delta-compressed snapshots. `sixm-client --bots` gives you
+- networking: UDP transport ([#6](https://github.com/CodingRule/SixM/issues/6)), delta-compressed snapshots. `sixm-client --bots` gives you
   numbers to compare
 - the launcher: it is new and has been run on one Windows machine
 - hosting: a live master list (`sixm-master`) exists and nobody has run one in public; bans and identifiers

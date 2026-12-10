@@ -488,10 +488,10 @@ fn scripts_read_model_velocity_and_flags_on_both_sides() {
         })
         .await;
 
+        // Client scripts read the smoothed state, whose velocity reaches the new value two ticks after the snapshot.
         until("Alice streamed to Bob", || {
-            bob.player(alice.id())
-                .and_then(|p| p.state)
-                .filter(|s| s.flags != 0)
+            bob.smoothed_state(alice.id())
+                .filter(|s| s.flags != 0 && s.vx == 1.5 && s.vy == -2.0 && s.vz == 0.25)
         })
         .await;
         bob.execute_command(&format!("clientstate {}", alice.id()));
@@ -505,6 +505,42 @@ fn scripts_read_model_velocity_and_flags_on_both_sides() {
             alice_lines.contains(&format!("[probe] {expected}"))
         })
         .await;
+        h.shutdown().await;
+    });
+}
+
+#[test]
+fn a_remote_player_is_drawn_smoothly_and_settles_where_they_stopped() {
+    run(async {
+        let h = Harness::boot().await;
+        let (alice, _) = h.join("Alice").await;
+        let (bob, _) = h.join("Bob").await;
+        bob.set_coords(0.0, 0.0, 0.0);
+        // Alice walks along x, one step per tick at the test's 60 Hz, then stops at 20.
+        let mut shown = Vec::new();
+        for step in 1..=20 {
+            alice.set_coords(step as f32, 0.0, 0.0);
+            pause(17).await;
+            if let Some(s) = bob.smoothed_state(alice.id()) {
+                shown.push(s.x);
+            }
+        }
+        until("Alice to settle where she stopped", || {
+            bob.smoothed_state(alice.id()).filter(|s| s.x == 20.0)
+        })
+        .await;
+        // Drawn two ticks behind, she only ever moves forward.
+        assert!(!shown.is_empty());
+        for pair in shown.windows(2) {
+            assert!(pair[1] >= pair[0], "moved backwards: {shown:?}");
+        }
+        // Out of range, there is nothing to draw.
+        alice.set_coords(5000.0, 0.0, 0.0);
+        until("Alice to leave Bob's range", || {
+            bob.player(alice.id()).filter(|p| p.state.is_none())
+        })
+        .await;
+        assert!(bob.smoothed_state(alice.id()).is_none());
         h.shutdown().await;
     });
 }
