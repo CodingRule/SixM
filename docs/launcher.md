@@ -78,7 +78,8 @@ web view. Its logic is tested with the rest: `cargo test -p sixm-launcher-core`.
 ## Where it keeps things
 
 One file, `settings.json`, in the app's configuration folder (`%APPDATA%\dev.sixm.launcher\` on Windows): your
-name, master lists, favourites and history. Nothing is sent anywhere except the requests the list and the servers
+name, master lists, favourites and history. Beside it, `player.key` holds your player key, made on your first join:
+servers know you by it across address changes ([identity.md](identity.md)). Whoever copies it can join as you. Nothing is sent anywhere except the requests the list and the servers
 need.
 
 ## What was checked, and what was not

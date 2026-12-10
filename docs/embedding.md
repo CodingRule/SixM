@@ -42,6 +42,7 @@ void start(void) {
     options.name = "Player";
     options.run_scripts = 1;
     options.allow_natives = 1;            /* only for servers the player trusts */
+    options.key_file = "player.key";      /* the same key, and identifier, every run */
     callbacks.native_invoke = invoke;
     client = sixm_client_create(&options, &callbacks);   /* returns at once */
 }
@@ -112,7 +113,11 @@ Return anything other than `SIXM_OK` and the script's call fails with an error i
 - **Strings** are NUL-terminated UTF-8. A string handed to a callback is valid only during that callback.
 - **Struct sizes.** Set `struct_size` in `sixm_options` and `sixm_callbacks`. `sixm_client_create` returns null if
   either is smaller than the library expects. The vehicle, seat and voice callbacks came later in ABI 2: a host
-  built before them passes a smaller `sixm_callbacks`, which is accepted, and they stay unset.
+  built before them passes a smaller `sixm_callbacks`, which is accepted, and they stay unset. `key_file` came
+  later in `sixm_options` the same way: a host built before it joins without a key.
+- **`key_file`** names a file holding the player key, created on the first run. Servers then know the player as
+  `key:<public key>` across address changes ([identity.md](identity.md)). `sixm_client_create` returns null when
+  the file cannot be read or created, or holds something other than a key; it never overwrites such a file.
 - **`allow_natives`** lets the server's scripts call natives. A script writes its own signatures and a wrong one
   can crash the game. Leave it `0` unless the player chose to trust the server.
 - **Your callback is the last word.** SixM cannot tell what an id does. Refuse ids you do not know, and refuse

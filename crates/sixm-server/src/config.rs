@@ -60,6 +60,10 @@ pub struct Settings {
     pub listing_address: Option<String>,
     /// That address is served with TLS (`sv_listing_secure`).
     pub listing_secure: Option<bool>,
+    /// Refuse players without a key (`sv_requirePlayerKey`).
+    pub require_player_key: Option<bool>,
+    /// The hosts a player's key proof may name (`sv_playerKeyHosts`).
+    pub player_key_hosts: Option<Vec<String>>,
     /// The `sql_*` settings of the `DB` script API.
     pub sql: SqlSettings,
 }
@@ -358,19 +362,41 @@ fn apply_setting(settings: &mut Settings, key: &str, value: &str) -> Option<Resu
                 "sv_listing_address must be host:port, for example play.example.com:443 (got \"{value}\")"
             )),
         },
-        "sv_listing_secure" => match value.trim() {
-            "1" | "true" | "on" | "yes" => {
-                settings.listing_secure = Some(true);
+        "sv_listing_secure" => match parse_bool(value) {
+            Some(v) => {
+                settings.listing_secure = Some(v);
                 Ok(())
             }
-            "0" | "false" | "off" | "no" => {
-                settings.listing_secure = Some(false);
-                Ok(())
-            }
-            _ => Err(format!(
+            None => Err(format!(
                 "sv_listing_secure must be true or false (got \"{value}\")"
             )),
         },
+        "sv_requireplayerkey" => match parse_bool(value) {
+            Some(v) => {
+                settings.require_player_key = Some(v);
+                Ok(())
+            }
+            None => Err(format!(
+                "sv_requirePlayerKey must be true or false (got \"{value}\")"
+            )),
+        },
+        "sv_playerkeyhosts" => {
+            let hosts: Vec<String> = value
+                .split([',', ' '])
+                .map(str::trim)
+                .filter(|h| !h.is_empty())
+                .map(str::to_string)
+                .collect();
+            match hosts.iter().find(|h| h.contains(['/', '@']) || h.len() > 255) {
+                Some(bad) => Err(format!(
+                    "sv_playerKeyHosts must be host names or host:port, without a scheme (got \"{bad}\")"
+                )),
+                None => {
+                    settings.player_key_hosts = Some(hosts);
+                    Ok(())
+                }
+            }
+        }
         _ => return None,
     };
     Some(result)
@@ -423,6 +449,15 @@ fn is_sql_setting(key: &str) -> bool {
     )
 }
 
+/// `1`, `true`, `on`, `yes` or their opposites.
+fn parse_bool(value: &str) -> Option<bool> {
+    match value.trim() {
+        "1" | "true" | "on" | "yes" => Some(true),
+        "0" | "false" | "off" | "no" => Some(false),
+        _ => None,
+    }
+}
+
 fn is_setting_convar(key: &str) -> bool {
     matches!(
         key,
@@ -439,6 +474,8 @@ fn is_setting_convar(key: &str) -> bool {
             | "sv_master"
             | "sv_listing_address"
             | "sv_listing_secure"
+            | "sv_requireplayerkey"
+            | "sv_playerkeyhosts"
     )
 }
 

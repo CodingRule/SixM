@@ -5,6 +5,7 @@
 //! [`Event`]s, so nothing in the window ever waits for the network.
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -96,11 +97,13 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn spawn(sink: Sink) -> Session {
+    /// `key_file` holds the player key, created on the first join; `None`
+    /// joins without one.
+    pub fn spawn(sink: Sink, key_file: Option<PathBuf>) -> Session {
         let (requests, inbox) = mpsc::unbounded_channel();
         let thread = std::thread::Builder::new()
             .name("sixm-session".to_string())
-            .spawn(move || run(inbox, sink))
+            .spawn(move || run(inbox, sink, key_file))
             .expect("the session thread starts");
         Session {
             requests,
@@ -146,6 +149,8 @@ struct Shared {
     reported: RefCell<SessionState>,
     /// What is being joined or is joined.
     target: RefCell<(String, bool)>,
+    /// Where the player key is kept; `None`: join without one.
+    key_file: Option<PathBuf>,
 }
 
 impl Shared {
@@ -277,6 +282,12 @@ async fn connect(shared: Rc<Shared>, address: String, secure: bool, name: String
         shared.log(Level::Error, format!("{address} is not a server address."));
         return;
     };
+    // The same key for every server, so each one knows this player again.
+    let identity = shared.key_file.as_deref().and_then(|path| {
+        sixm_client::key_file::load_or_create(path)
+            .map_err(|e| shared.log(Level::Warn, format!("Joining without a player key: {e}")))
+            .ok()
+    });
     shared.log(Level::Info, format!("Connecting to {address}..."));
     let options = ClientOptions {
         host,
@@ -286,6 +297,7 @@ async fn connect(shared: Rc<Shared>, address: String, secure: bool, name: String
         secure,
         run_scripts: true,
         allow_natives: false,
+        identity,
     };
     let listener = Rc::new(Listener {
         shared: Rc::downgrade(&shared),
@@ -311,7 +323,7 @@ async fn connect(shared: Rc<Shared>, address: String, secure: bool, name: String
     shared.report();
 }
 
-fn run(mut inbox: mpsc::UnboundedReceiver<Request>, sink: Sink) {
+fn run(mut inbox: mpsc::UnboundedReceiver<Request>, sink: Sink, key_file: Option<PathBuf>) {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -336,6 +348,7 @@ fn run(mut inbox: mpsc::UnboundedReceiver<Request>, sink: Sink) {
                 ..SessionState::default()
             }),
             target: RefCell::new((String::new(), false)),
+            key_file,
         });
         let mut ticker = tokio::time::interval(REPORT_INTERVAL);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

@@ -141,6 +141,13 @@ impl App {
                 if let Some(v) = s.tags {
                     server_options.tags = v;
                 }
+                if let Some(v) = s.require_player_key {
+                    server_options.require_player_key = v;
+                }
+                // The listed address is the one players use, unless told otherwise.
+                server_options.player_key_hosts = s
+                    .player_key_hosts
+                    .unwrap_or_else(|| s.listing_address.iter().cloned().collect());
                 listing = Listing {
                     masters: s.masters.unwrap_or_default(),
                     address: s.listing_address,

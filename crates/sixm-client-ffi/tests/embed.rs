@@ -40,6 +40,11 @@ RegisterNetEvent('bridge:start')
 AddEventHandler('bridge:start', function()
   TriggerClientEvent('bridge:go', source)
 end)
+RegisterNetEvent('bridge:whoami')
+AddEventHandler('bridge:whoami', function()
+  local ids = GetPlayerIdentifiers(source)
+  TriggerClientEvent('bridge:echo', source, ids[#ids])
+end)
 RegisterCommand('makecar', function(source)
   local p = GetPlayerCoords(source)
   CreateVehicle(42, p.x + 2.0, p.y, p.z, 0.0)
@@ -247,6 +252,18 @@ struct Embedded {
 
 impl Embedded {
     fn create(port: u16, name: &str, host: &Host, with_game: bool) -> Embedded {
+        let client = Embedded::try_create(port, name, host, with_game, None);
+        assert!(!client.is_null());
+        Embedded { client }
+    }
+
+    fn try_create(
+        port: u16,
+        name: &str,
+        host: &Host,
+        with_game: bool,
+        key_file: Option<&CStr>,
+    ) -> *mut SixmClient {
         let address = CString::new("127.0.0.1").unwrap();
         let name = CString::new(name).unwrap();
         let build = CString::new("embed-test").unwrap();
@@ -260,11 +277,10 @@ impl Embedded {
             host: address.as_ptr(),
             name: name.as_ptr(),
             build: build.as_ptr(),
+            key_file: key_file.map_or(std::ptr::null(), CStr::as_ptr),
         };
         // The options are copied during the call, so the strings may go afterwards.
-        let client = unsafe { sixm_client_create(&options, &callbacks(host, with_game)) };
-        assert!(!client.is_null());
-        Embedded { client }
+        unsafe { sixm_client_create(&options, &callbacks(host, with_game)) }
     }
 
     /// Pump like a game loop until `done`, failing after three seconds.
@@ -662,6 +678,7 @@ fn a_host_built_before_the_vehicle_callbacks_still_connects() {
         host: address.as_ptr(),
         name: name.as_ptr(),
         build: std::ptr::null(),
+        key_file: std::ptr::null(),
     };
     let client = unsafe { sixm_client_create(&options, &callbacks) };
     assert!(!client.is_null());
@@ -670,6 +687,74 @@ fn a_host_built_before_the_vehicle_callbacks_still_connects() {
     // Smaller than ABI 2 ever was: refused.
     callbacks.struct_size = old_size - 8;
     assert!(unsafe { sixm_client_create(&options, &callbacks) }.is_null());
+}
+
+/// The `key:` identifier the server gives this client, as its scripts see it.
+fn server_side_key(embedded: &Embedded, host: &Host) -> String {
+    assert_eq!(embedded.emit("bridge:whoami", "[]"), SIXM_OK);
+    embedded.pump_until("the identifier", || has(&host.lines, "got	key:"));
+    let lines = host.lines.borrow();
+    let line = lines.iter().find(|l| l.contains("got	key:")).unwrap();
+    line[line.find("key:").unwrap()..].trim().to_string()
+}
+
+#[test]
+fn a_key_file_gives_the_player_the_same_key_each_time() {
+    let server = Server::start("key");
+    let dir = std::env::temp_dir().join(format!("sixm-ffi-key-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("player.key");
+    let key_file = CString::new(path.to_str().unwrap()).unwrap();
+
+    let mut seen = Vec::new();
+    for run in 0..2 {
+        let host = Host::default();
+        let client = Embedded::try_create(server.port, "Keyed", &host, false, Some(&key_file));
+        assert!(!client.is_null(), "run {run}");
+        let embedded = Embedded { client };
+        embedded.connect();
+        seen.push(server_side_key(&embedded, &host));
+    }
+    assert_eq!(
+        seen[0], seen[1],
+        "the second run read the key the first one made"
+    );
+    assert_eq!(seen[0].len(), 4 + 64);
+    assert_eq!(std::fs::read_to_string(&path).unwrap().trim().len(), 64);
+
+    // A file that holds something else is refused, and kept as it was.
+    std::fs::write(&path, "not a key").unwrap();
+    let host = Host::default();
+    assert!(Embedded::try_create(server.port, "Keyed", &host, false, Some(&key_file)).is_null());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "not a key");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_host_built_before_the_key_file_still_connects_and_has_no_key() {
+    let server = Server::start("old-options");
+    let host = Host::default();
+    let address = CString::new("127.0.0.1").unwrap();
+    let name = CString::new("Old").unwrap();
+    let options = SixmOptions {
+        struct_size: std::mem::offset_of!(SixmOptions, key_file) as u32,
+        port: server.port,
+        secure: 0,
+        run_scripts: 1,
+        allow_natives: 0,
+        reserved: [0; 3],
+        host: address.as_ptr(),
+        name: name.as_ptr(),
+        build: std::ptr::null(),
+        // Past the old struct_size: never read.
+        key_file: c"/nowhere/that/exists/player.key".as_ptr(),
+    };
+    let client = unsafe { sixm_client_create(&options, &callbacks(&host, false)) };
+    assert!(!client.is_null());
+    let old = Embedded { client };
+    old.connect();
+    assert_eq!(old.emit("bridge:whoami", "[]"), SIXM_OK);
+    old.pump_until("the identifier", || has(&host.lines, "got	ip:"));
 }
 
 #[test]

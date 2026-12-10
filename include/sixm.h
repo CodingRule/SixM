@@ -174,13 +174,19 @@ typedef struct sixm_options {
     const char* host;              /* NULL: 127.0.0.1 */
     const char* name;              /* player name; NULL: "Player" */
     const char* build;             /* names your program in the server's log; may be NULL */
+    const char* key_file;          /* file holding the player key, created when missing, so
+                                      servers know the player as key:<public key> across runs.
+                                      NULL: join without a key. Added later in ABI 2: a
+                                      host built before it passes a smaller struct_size,
+                                      and it is NULL */
 } sixm_options;
 
 uint32_t    sixm_abi_version(void);
 const char* sixm_version(void); /* static text, e.g. "0.3.0" */
 
-/* Start connecting. NULL when an argument is unusable (a NULL options, or a
-   struct_size smaller than this library's). The options are copied; the
+/* Start connecting. NULL when an argument is unusable (a NULL options, a
+   struct_size smaller than the first version's, or a key_file that cannot be
+   read or created, or holds something other than a key). The options are copied; the
    callbacks and `user` must stay valid until sixm_client_destroy returns. */
 sixm_client* sixm_client_create(const sixm_options* options, const sixm_callbacks* callbacks);
 

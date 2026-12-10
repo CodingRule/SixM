@@ -47,6 +47,8 @@ If there is no configuration file, the server logs a warning, uses the defaults 
 | `sv_master` | `sv_master "http://list.example.com:30110"` | none | Live master lists the server announces itself to, once a minute. Several are separated by spaces or commas. Without it the server announces nowhere. See [server-list.md](server-list.md) |
 | `sv_listing_address` | `sv_listing_address "play.example.com:443"` | the announcing IP and the server's port | The `host:port` a master should list instead of the bare IP address. It must resolve to this server |
 | `sv_listing_secure` | `sv_listing_secure true` | `false` | The listing address is served with TLS (a reverse proxy in front of the server) |
+| `sv_requirePlayerKey` | `sv_requirePlayerKey true` | `false` | Refuse players who do not prove they hold a player key. See [identity.md](identity.md) |
+| `sv_playerKeyHosts` | `sv_playerKeyHosts "play.example.com"` | `sv_listing_address`, else the request's `Host` | The names players reach the server by. A player key proof must name one of them, so a proof made for another server is refused. A name without a port matches any port |
 | `ensure` | `ensure hello` | | Start the resource named `hello`. `start` means the same |
 | `stop` | `stop hello` | | Take a resource back off the start list |
 | `set` | `set mykey value` | | Set a convar |
