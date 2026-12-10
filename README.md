@@ -391,7 +391,8 @@ framework layer to call into.
 - [ ] Pointer parameters for natives
 - [ ] Launcher builds for Linux, an installer, automatic updates
 - [ ] UDP transport ([#6](https://github.com/CodingRule/SixM/issues/6))
-- [ ] Entity ownership and vehicles. Design: [docs/vehicles.md](docs/vehicles.md)
+- [x] Vehicles made by server scripts and streamed to clients, protocol version 4. See [docs/scripting.md](docs/scripting.md#vehicles)
+- [ ] Entity ownership, seats and driving. Design: [docs/vehicles.md](docs/vehicles.md)
 - [ ] Server-authoritative validation
 - [ ] State bags
 - [ ] Additional script runtimes (JavaScript, C#)? Undecided

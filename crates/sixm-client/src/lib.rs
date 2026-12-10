@@ -17,7 +17,8 @@ use sixm_lua::mlua::{self, Lua, Value, Variadic};
 use sixm_lua::{lua_to_json, Host, LuaRuntime, Side};
 use sixm_protocol::command::split_command;
 use sixm_protocol::{
-    decode_snapshot, encode_state, sanitize_name, Baseline, ClientResource, Msg, COMMAND_EVENT,
+    decode_snapshot, encode_state, sanitize_name, Baseline, ClientResource, Msg, SharedEntity,
+    COMMAND_EVENT,
 };
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
@@ -97,6 +98,8 @@ struct Inner {
     snapshot_bytes: Cell<u64>,
     /// The last snapshot decoded: the next one is written against it.
     baseline: RefCell<Baseline>,
+    /// Shared entities (vehicles) in streaming range, by entity id.
+    entities: RefCell<BTreeMap<u16, SharedEntity>>,
     state: Cell<EntityState>,
     dirty: Cell<bool>,
     seq: Cell<u32>,
@@ -193,7 +196,8 @@ impl Client {
             tick_rate: Cell::new(20),
             ping: Cell::new(-1),
             snapshot_bytes: Cell::new(0),
-            baseline: RefCell::new(Baseline::new()),
+            baseline: RefCell::new(Baseline::default()),
+            entities: RefCell::new(BTreeMap::new()),
             state: Cell::new(EntityState::default()),
             dirty: Cell::new(true),
             seq: Cell::new(0),
@@ -308,6 +312,21 @@ impl Client {
     /// players costs this client.
     pub fn snapshot_bytes(&self) -> u64 {
         self.inner.snapshot_bytes.get()
+    }
+
+    /// The shared entities (vehicles) in streaming range, by entity id.
+    pub fn entities(&self) -> Vec<(u16, SharedEntity)> {
+        self.inner
+            .entities
+            .borrow()
+            .iter()
+            .map(|(id, e)| (*id, *e))
+            .collect()
+    }
+
+    /// One shared entity in streaming range.
+    pub fn entity(&self, id: u16) -> Option<SharedEntity> {
+        self.inner.entities.borrow().get(&id).copied()
     }
 
     pub fn state(&self) -> EntityState {
@@ -504,10 +523,13 @@ impl Client {
         let counted = &self.inner.snapshot_bytes;
         counted.set(counted.get() + data.len() as u64);
         let decoded = decode_snapshot(data, &self.inner.baseline.borrow());
-        let Some((_tick, entities)) = decoded else {
+        let Some(snapshot) = decoded else {
             return;
         };
-        *self.inner.baseline.borrow_mut() = entities.iter().copied().collect();
+        *self.inner.baseline.borrow_mut() = snapshot.baseline();
+        // Entities missing from the snapshot are out of range, or gone.
+        *self.inner.entities.borrow_mut() = snapshot.entities.iter().copied().collect();
+        let entities = snapshot.players;
         let mut players = self.inner.players.borrow_mut();
         // Anyone missing from the snapshot is out of streaming range.
         for player in players.values_mut() {
@@ -771,6 +793,53 @@ fn register_natives(inner: &Rc<Inner>, lua: &Lua) -> mlua::Result<()> {
         .state_of(player_id(&id))
         .is_some()));
     native!("GetPing", |c, _lua, (), ()| Ok(c.ping.get()));
+
+    // Shared entities (vehicles) in streaming range; see docs/vehicles.md.
+    let entity_of = |c: &Inner, id: &Value| -> Option<SharedEntity> {
+        c.entities.borrow().get(&player_id(id)?).copied()
+    };
+    native!("GetAllVehicles", |c, _lua, (), ()| Ok(c
+        .entities
+        .borrow()
+        .keys()
+        .copied()
+        .collect::<Vec<u16>>()));
+    native!("DoesEntityExist", |c, _lua, id, Value| Ok(entity_of(
+        &c, &id
+    )
+    .is_some()));
+    native!("GetEntityCoords", |c, lua, id, Value| {
+        let Some(e) = entity_of(&c, &id) else {
+            return Ok(Value::Nil);
+        };
+        let t = lua.create_table()?;
+        t.set("x", e.x)?;
+        t.set("y", e.y)?;
+        t.set("z", e.z)?;
+        Ok(Value::Table(t))
+    });
+    native!("GetEntityHeading", |c, _lua, id, Value| Ok(entity_of(
+        &c, &id
+    )
+    .map_or(0.0, |e| e.yaw)));
+    native!("GetEntityRotation", |c, lua, id, Value| {
+        let Some(e) = entity_of(&c, &id) else {
+            return Ok(Value::Nil);
+        };
+        let t = lua.create_table()?;
+        t.set("pitch", e.pitch)?;
+        t.set("roll", e.roll)?;
+        t.set("yaw", e.yaw)?;
+        Ok(Value::Table(t))
+    });
+    native!("GetEntityModel", |c, _lua, id, Value| Ok(entity_of(
+        &c, &id
+    )
+    .map_or(0, |e| e.model as i64)));
+    native!("GetEntityOwner", |c, _lua, id, Value| Ok(entity_of(
+        &c, &id
+    )
+    .map(|e| e.owner)));
     native!("GetServerName", |c, _lua, (), ()| Ok(c
         .server_name
         .borrow()

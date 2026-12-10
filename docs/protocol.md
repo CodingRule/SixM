@@ -1,6 +1,6 @@
 # Wire protocol
 
-This document describes protocol version **3**, as implemented in
+This document describes protocol version **4**, as implemented in
 [`crates/sixm-protocol/src/lib.rs`](../crates/sixm-protocol/src/lib.rs). That file is the source of truth; if the two
 disagree, the code wins and this page has a bug. The server-side rules (timeouts, rate limits, close codes) are in
 [`crates/sixm-server/src/core.rs`](../crates/sixm-server/src/core.rs).
@@ -41,7 +41,7 @@ JSON, is not an object, has no string `t`, has an unknown `t`, or exceeds `MAX_J
 message.
 
 ```json
-{ "t": "hello", "proto": 3, "name": "Alice", "build": "..." }
+{ "t": "hello", "proto": 4, "name": "Alice", "build": "..." }
 ```
 
 ### Client → server
@@ -89,7 +89,7 @@ refuses a `hello` whose name is empty after sanitising.
 
 1. The client opens the WebSocket and sends `hello` as its first frame. A connection that has not sent it within
    5 seconds is rejected.
-2. The server answers `reject` when the first frame is not a `hello`, `proto` is not `3`, the name is empty after
+2. The server answers `reject` when the first frame is not a `hello`, `proto` is not `4`, the name is empty after
    sanitising, the server is full, or a resource refuses the player in its `playerConnecting` handler. A resource
    may also defer the decision; an unanswered deferral is rejected after 10 seconds.
 3. Otherwise the server answers `welcome`, sends `join` to the other players, and starts including the new player in
@@ -224,14 +224,34 @@ for that entity in the previous snapshot. So an entity that has not changed is 3
   decodes each snapshot against the full states it decoded from the one before.
 - Fields are compared bit for bit, so a value that changes even slightly is sent, exactly as it is.
 
+After the players come the **shared entities** (vehicles, see [vehicles.md](vehicles.md)): a `uint16` count, M, then
+M entries with the same scheme. Entity ids are their own space: player 3 and entity 3 are different things.
+
+| Size | Type | Field | Present when |
+|---:|---|---|---|
+| 2 | uint16 | `id` (entity id) | Always |
+| 1 | uint8 | `mask` | Always: which fields follow |
+| 12 | float32 × 3 | `x`, `y`, `z` | bit 0 (`0x01`) |
+| 12 | float32 × 3 | `yaw`, `pitch`, `roll`, degrees | bit 1 (`0x02`) |
+| 12 | float32 × 3 | `vx`, `vy`, `vz` | bit 2 (`0x04`) |
+| 12 | float32 × 3 | `wx`, `wy`, `wz`, angular velocity in degrees per second | bit 3 (`0x08`) |
+| 8 | uint64 | `model` | bit 4 (`0x10`) |
+| 2 | uint16 | `owner`: the player who simulates it, `0` for the server | bit 5 (`0x20`) |
+| 2 | uint16 | `flags` | bit 6 (`0x40`) |
+
+A full entity entry (`0x7F`) is 67 bytes. Today every entity is owned by the server and does not move unless a
+script moves it, so after the first snapshot an entity costs 3 bytes a tick.
+
 A snapshot is malformed when it is shorter than 7 bytes, the type byte is not `2`, an entry is cut short, a mask
-has a bit above bit 4, an entry leaves fields out for an id the client has no state for, the same id appears twice,
-a float is not finite, or bytes are left over after the N entries.
+has a bit set that its part does not use, an entry leaves fields out for an id the client has no state for, the
+same id appears twice in one part, a float is not finite, the entities count is missing, or bytes are left over
+after the last entry.
 
 A snapshot holds only the entities relevant to the receiving client:
 
 - It never contains the receiver itself.
 - It contains only players who have sent at least one `STATE` frame.
+- Shared entities are culled by distance like players.
 - The server culls by distance, so players further away than the stream distance are left out. A receiver that has
   not reported a position yet gets no one while culling is on.
 - A player that was in the previous snapshot and is missing from this one has gone out of range (or left); the
@@ -240,7 +260,8 @@ A snapshot holds only the entities relevant to the receiving client:
 
 ### Worked example
 
-The first snapshot with player 3 in it carries every field, 7 + 41 = 48 bytes:
+The first snapshot with player 3 in it, and no shared entity in range, carries every field of the player, then an
+empty entities part: 7 + 41 + 2 = 50 bytes:
 
 ```
 02              type = SNAPSHOT
@@ -257,9 +278,10 @@ The first snapshot with player 3 in it carries every field, 7 + 41 = 48 bytes:
 00 00 00 00     vz = 0
 00 00 00 00 00 00 00 00     model = 0
 10 00           flags = SPRINTING
+00 00           entities: count = 0
 ```
 
-If player 3 then only moves along x, the next snapshot is 7 + 15 = 22 bytes:
+If player 3 then only moves along x, the next snapshot is 7 + 15 + 2 = 24 bytes:
 
 ```
 02              type = SNAPSHOT
@@ -270,6 +292,7 @@ If player 3 then only moves along x, the next snapshot is 7 + 15 = 22 bytes:
 9A 99 C8 42     x = 100.3
 00 00 48 43     y = 200.0
 00 00 F0 41     z = 30.0
+00 00           entities: count = 0
 ```
 
 ### What it costs

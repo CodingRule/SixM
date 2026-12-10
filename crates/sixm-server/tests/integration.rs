@@ -610,3 +610,77 @@ fn console_commands_work() {
         h.shutdown().await;
     });
 }
+
+#[test]
+fn a_vehicle_made_by_a_resource_is_seen_by_client_scripts_and_goes_with_its_resource() {
+    run(async {
+        let h = Harness::boot().await;
+        let garage = h.dir.join("resources/garage");
+        std::fs::create_dir_all(&garage).unwrap();
+        std::fs::write(
+            garage.join("manifest.lua"),
+            "name 'garage'\nserver_script 'server.lua'\nclient_script 'client.lua'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            garage.join("server.lua"),
+            "local car = CreateVehicle('0x00000000ABCD0001', 5.0, 0.0, 0.0, 90.0)\n\
+             RegisterCommand('servercars', function()\n\
+               local c = GetEntityCoords(car)\n\
+               print(('server sees %d at %.1f model %x owner %d, %d in all'):format(\n\
+                 car, c.x, GetEntityModel(car), GetEntityOwner(car), #GetAllVehicles()))\n\
+               print(('no vehicle 999: %s %s'):format(tostring(DoesEntityExist(999)), tostring(GetEntityCoords(999))))\n\
+             end, true)\n",
+        )
+        .unwrap();
+        std::fs::write(
+            garage.join("client.lua"),
+            "RegisterCommand('clientcars', function()\n\
+               for _, id in ipairs(GetAllVehicles()) do\n\
+                 local c = GetEntityCoords(id)\n\
+                 print(('client sees %d at %.1f heading %.0f model %x'):format(id, c.x, GetEntityHeading(id), GetEntityModel(id)))\n\
+               end\n\
+             end, false)\n",
+        )
+        .unwrap();
+        h.app.console_line("refresh");
+        h.app.console_line("start garage");
+        let log = h.server_log.clone();
+        let logged = |needle: &str| {
+            let (needle, log) = (needle.to_string(), log.clone());
+            move || {
+                log.borrow()
+                    .iter()
+                    .any(|l| l.contains(&needle))
+                    .then_some(())
+            }
+        };
+        h.app.console_line("servercars");
+        until(
+            "the server's view",
+            logged("server sees 1 at 5.0 model abcd0001 owner 0, 1 in all"),
+        )
+        .await;
+        until("no such vehicle", logged("no vehicle 999: false nil")).await;
+
+        let (alice, lines) = h.join("Alice").await;
+        until("the car to reach the client", || {
+            (!alice.entities().is_empty()).then_some(())
+        })
+        .await;
+        alice.execute_command("clientcars");
+        until("the client script's view", || {
+            lines.contains("client sees 1 at 5.0 heading 90 model abcd0001")
+        })
+        .await;
+
+        // Stopping the resource takes its vehicle away, for the server and the client.
+        assert!(h.app.resources.stop("garage"));
+        assert!(h.app.server.entity_ids().is_empty());
+        until("the car to leave the client", || {
+            alice.entities().is_empty().then_some(())
+        })
+        .await;
+        h.shutdown().await;
+    });
+}

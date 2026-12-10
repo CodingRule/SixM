@@ -316,14 +316,22 @@ impl Client {
     /// Every binary frame received so far, which must all be valid snapshots.
     /// Each is written against the one before it, so they decode in order.
     fn snapshots(&self) -> Vec<Snapshot> {
-        let mut baseline = Baseline::new();
+        self.decoded()
+            .into_iter()
+            .map(|s| (s.tick, s.players))
+            .collect()
+    }
+
+    /// Every snapshot received so far in full, shared entities included.
+    fn decoded(&self) -> Vec<sixm_protocol::Snapshot> {
+        let mut baseline = Baseline::default();
         self.received
             .bins
             .borrow()
             .iter()
             .map(|b| {
                 let snapshot = decode_snapshot(b, &baseline).expect("every binary frame decodes");
-                baseline = snapshot.1.iter().copied().collect();
+                baseline = snapshot.baseline();
                 snapshot
             })
             .collect()
@@ -1880,4 +1888,87 @@ fn http_404_for_unknown_paths_405_for_other_methods_head_has_no_body() {
         assert!(String::from_utf8_lossy(&raw).starts_with("HTTP/1.1 400"));
         assert_eq!(get(port, "/dynamic.json").await.status, 200);
     });
+}
+
+// --------------------------------------------------------------- shared entities
+
+#[test]
+fn a_vehicle_is_streamed_to_players_near_it_and_leaves_when_deleted() {
+    run(async {
+        let (server, port) = start(ServerOptions {
+            tick_rate: 100,
+            stream_distance: 100.0,
+            ..options()
+        })
+        .await;
+        let car = server
+            .create_entity("test", 0xABCD, [10.0, 0.0, 0.0], 370.0)
+            .unwrap();
+        let near = Client::join(port, "Near").await;
+        let far = Client::join(port, "Far").await;
+        near.state(1, at(0.0, 0.0, 0.0));
+        far.state(1, at(500.0, 0.0, 0.0));
+        let seen = until("the car in a snapshot", || {
+            near.decoded().into_iter().find(|s| !s.entities.is_empty())
+        })
+        .await;
+        let (id, state) = seen.entities[0];
+        assert_eq!(id, car);
+        assert_eq!(
+            (state.x, state.yaw, state.model, state.owner),
+            (10.0, 10.0, 0xABCD, 0)
+        );
+        // Out of range: never sent.
+        sleep(ms(50)).await;
+        assert!(far.decoded().iter().all(|s| s.entities.is_empty()));
+
+        // A move is sent as a change of position, and read back in full.
+        assert!(server.set_entity_coords(car, [12.0, 1.0, 0.0]));
+        until("the car to move", || {
+            near.decoded()
+                .last()
+                .filter(|s| {
+                    s.entities
+                        .first()
+                        .is_some_and(|(_, e)| e.x == 12.0 && e.y == 1.0)
+                })
+                .map(|_| ())
+        })
+        .await;
+        assert_eq!(server.entity(car).map(|e| e.model), Some(0xABCD));
+
+        assert!(server.delete_entity(car));
+        assert!(!server.delete_entity(car));
+        until("the car to leave the snapshot", || {
+            near.decoded()
+                .last()
+                .filter(|s| s.entities.is_empty())
+                .map(|_| ())
+        })
+        .await;
+        assert!(server.entity_ids().is_empty());
+    });
+}
+
+#[test]
+fn entity_ids_are_their_own_space_count_up_and_are_not_reused_at_once() {
+    let server = Server::new(options()).unwrap();
+    let a = server.create_entity("r", 1, [0.0; 3], 0.0).unwrap();
+    let b = server.create_entity("r", 1, [0.0; 3], 0.0).unwrap();
+    assert_eq!((a, b), (1, 2));
+    assert!(server.delete_entity(a));
+    // Not 1 again, although it is free.
+    assert_eq!(server.create_entity("other", 1, [0.0; 3], 0.0), Some(3));
+    assert_eq!(server.delete_entities_of("r"), 1);
+    assert_eq!(server.entity_ids(), vec![3]);
+    assert_eq!(
+        server.create_entity("r", 1, [f32::NAN, 0.0, 0.0], 0.0),
+        None
+    );
+    assert!(!server.set_entity_coords(3, [0.0, f32::INFINITY, 0.0]));
+    // A server holds at most MAX_ENTITIES.
+    for _ in 1..sixm_server::core::MAX_ENTITIES {
+        server.create_entity("r", 1, [0.0; 3], 0.0).unwrap();
+    }
+    assert_eq!(server.create_entity("r", 1, [0.0; 3], 0.0), None);
 }

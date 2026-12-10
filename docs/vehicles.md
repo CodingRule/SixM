@@ -1,9 +1,10 @@
 # Vehicles and entity ownership
 
 > [!NOTE]
-> This is a design note for [#24](https://github.com/CodingRule/SixM/issues/24). **Nothing in it is implemented.**
-> It describes what a first implementation of vehicle sync can follow, and the questions still open. Each step at the
-> end would be its own issue.
+> This is a design note for [#24](https://github.com/CodingRule/SixM/issues/24). **Step 1 is implemented**: server
+> scripts make vehicles, owned by the server, and snapshots carry them to the players near them (protocol 4,
+> [scripting.md](scripting.md#vehicles)). Ownership, seats and the embedding interface are not. Each later step at
+> the end would be its own issue.
 
 SixM synchronises one thing today: each player's own state, sent by that player. A world also has vehicles, and
 later objects and non-player characters. Each of these needs:
@@ -188,7 +189,7 @@ smoothed the same way remote players are ([#7](https://github.com/CodingRule/Six
 Each is its own issue and pull request, testable with the headless client:
 
 1. **Server entities, no owners.** `CreateVehicle` and `DeleteEntity` from server scripts; entities in the
-   snapshot; the headless client lists them. Nothing moves.
+   snapshot; the headless client lists them. Nothing moves. **Done.**
 2. **Ownership.** `ENTITY_STATE`, epochs, `own` and `disown`, and the handover rules, with bots taking cars and
    leaving. The speed and jump checks.
 3. **Seats.** `vehicle` and `seat` in `STATE`, seat claims, the occupant functions and events.

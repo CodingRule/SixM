@@ -254,6 +254,40 @@ are currently streamed to it.
 When the client runs inside a game, the program hosting it sets the local position every frame from the game, so
 `SetLocalCoords` and `SetLocalHeading` are overwritten there. They are for the headless client.
 
+## Vehicles
+
+A server script makes a vehicle; the server sends it to the players near it, like players, and client scripts read
+it. Entity ids are their own numbers, apart from player ids. Today a vehicle belongs to the server: nobody drives it,
+and it moves only when a script moves it. Who simulates a vehicle, seats and driving are the next steps of
+[vehicles.md](vehicles.md).
+
+| Function | Avail. | Returns |
+|---|:-:|---|
+| `CreateVehicle(model, x, y, z, heading)` | S | Makes a vehicle and gives its entity id, or `nil` when the server holds 4096 already. `model` is an integer or a `'0x...'` key |
+| `DeleteEntity(id)` | S | Removes it for everyone. `true` when there was one |
+| `SetEntityCoords(id, x, y, z)` | S | Moves it. `false` for an unknown id |
+| `GetAllVehicles()` | S C | The ids of every vehicle (on the client: every one in streaming range) |
+| `DoesEntityExist(id)` | S C | Whether the vehicle exists (on the client: is in range) |
+| `GetEntityCoords(id)` | S C | Its position as a table with `x`, `y` and `z`, or `nil` |
+| `GetEntityHeading(id)` | S C | Its heading (yaw) in degrees, `0.0` for an unknown id |
+| `GetEntityRotation(id)` | S C | `{ pitch, roll, yaw }` in degrees, or `nil` |
+| `GetEntityModel(id)` | S C | Its model key as an integer, `0` for an unknown id |
+| `GetEntityOwner(id)` | S C | The player who simulates it, `0` for the server; `nil` for an unknown id |
+
+A vehicle belongs to the resource that made it: stopping or restarting the resource removes it, so a restart does
+not leave copies behind.
+
+```lua
+-- server
+local car = CreateVehicle('0x0000000012345678', 100.0, 200.0, 30.0, 90.0)
+
+-- client
+for _, id in ipairs(GetAllVehicles()) do
+  local pos = GetEntityCoords(id)
+  print(id, pos.x, pos.y, pos.z, GetEntityHeading(id))
+end
+```
+
 ## Game natives (client)
 
 Client scripts can call the game's natives when the client runs inside the game and the program hosting it allows

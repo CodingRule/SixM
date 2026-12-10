@@ -31,7 +31,7 @@ use serde::Serialize;
 use serde_json::Value;
 use sixm_protocol::{
     decode_state, encode_snapshot, sanitize_name, Baseline, ClientResource, EntityState, Msg,
-    DEFAULT_PORT, MAX_EVENT_NAME_LENGTH, MAX_JSON_FRAME, PROTOCOL_VERSION,
+    SharedEntity, DEFAULT_PORT, MAX_EVENT_NAME_LENGTH, MAX_JSON_FRAME, PROTOCOL_VERSION,
 };
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot, watch, Notify};
@@ -410,6 +410,86 @@ impl Server {
         self.inner.kick(id, reason)
     }
 
+    /// Makes a shared entity of `model` at `x`, `y`, `z` facing `yaw` degrees,
+    /// owned by the server and still, on behalf of `resource`. Gives its id,
+    /// or `None` when the server already holds [`MAX_ENTITIES`] or a number
+    /// is not finite. Ids count up and wrap, skipping ids in use, so a
+    /// just-removed id is not handed out again at once.
+    pub fn create_entity(
+        &self,
+        resource: &str,
+        model: u64,
+        [x, y, z]: [f32; 3],
+        yaw: f32,
+    ) -> Option<u16> {
+        let state = SharedEntity {
+            x,
+            y,
+            z,
+            yaw: yaw.rem_euclid(360.0),
+            model,
+            ..SharedEntity::default()
+        };
+        if !state.is_sane() {
+            return None;
+        }
+        let mut st = self.inner.state.borrow_mut();
+        if st.entities.len() >= MAX_ENTITIES {
+            return None;
+        }
+        let mut id = st.next_entity_id.max(1);
+        while st.entities.contains_key(&id) {
+            id = id.checked_add(1).unwrap_or(1);
+        }
+        st.next_entity_id = id.checked_add(1).unwrap_or(1);
+        st.entities.insert(
+            id,
+            ServerEntity {
+                state,
+                resource: resource.to_string(),
+            },
+        );
+        Some(id)
+    }
+
+    /// Removes a shared entity for everyone: it leaves the next snapshots.
+    pub fn delete_entity(&self, id: u16) -> bool {
+        self.inner.state.borrow_mut().entities.remove(&id).is_some()
+    }
+
+    /// Removes every shared entity `resource` made. Gives how many.
+    pub fn delete_entities_of(&self, resource: &str) -> usize {
+        let mut st = self.inner.state.borrow_mut();
+        let before = st.entities.len();
+        st.entities.retain(|_, e| e.resource != resource);
+        before - st.entities.len()
+    }
+
+    /// A shared entity's state, if it exists.
+    pub fn entity(&self, id: u16) -> Option<SharedEntity> {
+        self.inner.state.borrow().entities.get(&id).map(|e| e.state)
+    }
+
+    /// The ids of every shared entity, ascending.
+    pub fn entity_ids(&self) -> Vec<u16> {
+        self.inner.state.borrow().entities.keys().copied().collect()
+    }
+
+    /// Moves a shared entity. False when it does not exist or a number is
+    /// not finite.
+    pub fn set_entity_coords(&self, id: u16, [x, y, z]: [f32; 3]) -> bool {
+        let mut st = self.inner.state.borrow_mut();
+        let Some(e) = st.entities.get_mut(&id) else {
+            return false;
+        };
+        let moved = SharedEntity { x, y, z, ..e.state };
+        if !moved.is_sane() {
+            return false;
+        }
+        e.state = moved;
+        true
+    }
+
     /// The client scripts sent as `resources` in every later WELCOME.
     pub fn set_client_resources(&self, resources: Vec<ClientResource>) {
         self.inner.state.borrow_mut().client_resources = resources;
@@ -659,7 +739,21 @@ struct State {
     started_at: Option<Instant>,
     /// The accept, tick and heartbeat loops.
     tasks: Vec<JoinHandle<()>>,
+    /// Shared entities (vehicles), by entity id: their own id space.
+    entities: BTreeMap<u16, ServerEntity>,
+    /// The id the next entity is given, if free; see [`Server::create_entity`].
+    next_entity_id: u16,
 }
+
+/// A shared entity as the server keeps it.
+struct ServerEntity {
+    state: SharedEntity,
+    /// The resource that made it: it goes when that resource stops.
+    resource: String,
+}
+
+/// Most shared entities one server holds.
+pub const MAX_ENTITIES: usize = 4096;
 
 #[derive(Clone, Copy)]
 enum Lifecycle {
@@ -1126,7 +1220,7 @@ impl Inner {
                     last_strike_at: now,
                     last_seen: now,
                     ping_sent_at: None,
-                    baseline: Baseline::new(),
+                    baseline: Baseline::default(),
                     event_bucket: TokenBucket::new(self.limits.event_rate, self.limits.event_burst),
                     state_bucket: TokenBucket::new(self.limits.state_rate, self.limits.state_rate),
                 };
@@ -1333,25 +1427,40 @@ impl Inner {
         let unlimited = self.stream_distance <= 0.0; // never NaN: checked in `Server::new`
         let max_sq = f64::from(self.stream_distance) * f64::from(self.stream_distance);
 
-        let mut entities: Vec<(u16, &EntityState)> = Vec::with_capacity(visible.len());
+        let shared: Vec<(u16, SharedEntity)> =
+            st.entities.iter().map(|(id, e)| (*id, e.state)).collect();
+        let near = |me: &EntityState, x: f32, y: f32, z: f32| {
+            let (dx, dy, dz) = (
+                f64::from(x) - f64::from(me.x),
+                f64::from(y) - f64::from(me.y),
+                f64::from(z) - f64::from(me.z),
+            );
+            unlimited || dx * dx + dy * dy + dz * dz <= max_sq
+        };
+
+        let mut players: Vec<(u16, &EntityState)> = Vec::with_capacity(visible.len());
+        let mut entities: Vec<(u16, &SharedEntity)> = Vec::with_capacity(shared.len());
         for p in st.players.values_mut() {
+            players.clear();
             entities.clear();
             // With culling on, a player who has not reported a position yet is
             // not "anywhere", so nothing is in range of them.
             if unlimited || p.has_state {
                 let me = p.state;
-                entities.extend(visible.iter().filter(|(id, _)| *id != p.id).filter_map(
-                    |(id, other)| {
-                        let (dx, dy, dz) = (
-                            f64::from(other.x) - f64::from(me.x),
-                            f64::from(other.y) - f64::from(me.y),
-                            f64::from(other.z) - f64::from(me.z),
-                        );
-                        (unlimited || dx * dx + dy * dy + dz * dz <= max_sq).then_some((*id, other))
-                    },
-                ));
+                players.extend(
+                    visible
+                        .iter()
+                        .filter(|(id, other)| *id != p.id && near(&me, other.x, other.y, other.z))
+                        .map(|(id, other)| (*id, other)),
+                );
+                entities.extend(
+                    shared
+                        .iter()
+                        .filter(|(_, e)| near(&me, e.x, e.y, e.z))
+                        .map(|(id, e)| (*id, e)),
+                );
             }
-            if entities.is_empty() && p.baseline.is_empty() {
+            if players.is_empty() && entities.is_empty() && p.baseline.is_empty() {
                 continue;
             }
             // A client that is not keeping up gets fewer snapshots, not a longer queue.
@@ -1360,9 +1469,17 @@ impl Inner {
             }
             // Skipped snapshots (above) leave the baseline as it was: the
             // client still holds the last one it was sent.
-            let frame = encode_snapshot(tick as u32, entities.iter().copied(), &p.baseline);
+            let frame = encode_snapshot(
+                tick as u32,
+                players.iter().copied(),
+                entities.iter().copied(),
+                &p.baseline,
+            );
             if p.conn.enqueue(Message::Binary(frame.into())).is_ok() {
-                p.baseline = entities.iter().map(|(id, s)| (*id, **s)).collect();
+                p.baseline = Baseline {
+                    players: players.iter().map(|(id, s)| (*id, **s)).collect(),
+                    entities: entities.iter().map(|(id, e)| (*id, **e)).collect(),
+                };
             }
         }
     }
