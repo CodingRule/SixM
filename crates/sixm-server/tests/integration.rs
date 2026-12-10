@@ -488,10 +488,10 @@ fn scripts_read_model_velocity_and_flags_on_both_sides() {
         })
         .await;
 
+        // Client scripts read the smoothed state, whose velocity reaches the new value two ticks after the snapshot.
         until("Alice streamed to Bob", || {
-            bob.player(alice.id())
-                .and_then(|p| p.state)
-                .filter(|s| s.flags != 0)
+            bob.smoothed_state(alice.id())
+                .filter(|s| s.flags != 0 && s.vx == 1.5 && s.vy == -2.0 && s.vz == 0.25)
         })
         .await;
         bob.execute_command(&format!("clientstate {}", alice.id()));

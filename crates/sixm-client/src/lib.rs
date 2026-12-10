@@ -322,8 +322,9 @@ impl Client {
 
     /// Where to draw a remote player now: shown two ticks in the past,
     /// blended between snapshots, and carried along its velocity for up to
-    /// 250 ms when a snapshot is late. `None` while the player is out of
-    /// streaming range.
+    /// 250 ms when a snapshot is late. Model and flags are the newest
+    /// received, not delayed. `None` while the player is out of streaming
+    /// range.
     pub fn smoothed_state(&self, id: u16) -> Option<EntityState> {
         self.inner.smoothed(id)
     }

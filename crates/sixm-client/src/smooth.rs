@@ -75,8 +75,18 @@ impl Track {
         self.snapshots.push_back((time_ms, state));
     }
 
-    /// The player's state at `time_ms` on the server's clock.
+    /// The player's state at `time_ms` on the server's clock. Position, heading and velocity are drawn at
+    /// that time; model and flags are always the newest received, so "aiming" or "dead" is never shown late.
     pub(crate) fn sample(&self, time_ms: f64) -> Option<EntityState> {
+        let (_, newest) = *self.snapshots.back()?;
+        self.motion_at(time_ms).map(|s| EntityState {
+            model: newest.model,
+            flags: newest.flags,
+            ..s
+        })
+    }
+
+    fn motion_at(&self, time_ms: f64) -> Option<EntityState> {
         let (first_t, first) = *self.snapshots.front()?;
         if time_ms <= first_t {
             return Some(first);
@@ -105,7 +115,6 @@ impl Track {
             vx: lerp(a.vx, b.vx),
             vy: lerp(a.vy, b.vy),
             vz: lerp(a.vz, b.vz),
-            // Model and flags switch when the newer snapshot's moment is reached.
             ..a
         })
     }
@@ -180,7 +189,7 @@ mod tests {
     }
 
     #[test]
-    fn model_and_flags_change_when_the_newer_snapshot_is_reached() {
+    fn model_and_flags_are_the_newest_received_while_the_position_is_drawn_behind() {
         let mut track = Track::default();
         track.push(0.0, EntityState::default());
         track.push(
@@ -191,8 +200,8 @@ mod tests {
                 ..EntityState::default()
             },
         );
-        assert_eq!(track.sample(49.0).unwrap().flags, 0);
-        assert_eq!(track.sample(50.0).unwrap().model, 7);
+        let shown = track.sample(0.0).unwrap();
+        assert_eq!((shown.model, shown.flags), (7, 1));
     }
 
     #[test]

@@ -261,7 +261,8 @@ On the client, other players are **smoothed**, the way they would be drawn: show
 (100 ms at `sv_tickrate 20`), blended between the snapshots around that moment, with heading turning the short way
 round (headings come back from 0 to 360). When a snapshot is late, a player keeps moving along their last velocity
 for up to 250 ms, then stops. A player who comes back into range starts from their new position instead of sliding
-across the gap. The local player is never smoothed.
+across the gap. Model and flags are not delayed: they are always the newest received, so a script sees "aiming" or
+"dead" as soon as the snapshot arrives. The local player is never smoothed.
 
 When the client runs inside a game, the program hosting it sets the local position every frame from the game, so
 `SetLocalCoords` and `SetLocalHeading` are overwritten there. They are for the headless client.
