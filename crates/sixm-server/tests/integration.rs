@@ -81,6 +81,11 @@ struct Harness {
 
 impl Harness {
     async fn boot() -> Harness {
+        Harness::boot_with("").await
+    }
+
+    /// As [`boot`](Self::boot), with `extra` added at the end of the server's configuration.
+    async fn boot_with(extra: &str) -> Harness {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("sixm-test-{}-{n}", std::process::id()));
@@ -128,9 +133,11 @@ end
         let config = dir.join("server.cfg");
         std::fs::write(
             &config,
-            "sv_hostname \"Test Server\"\nsv_maxclients 8\nsv_tickrate 60\nsv_streamdistance 100\n\
-             endpoint_add_tcp \"127.0.0.1:0\"\nset welcome_message \"hi there\"\n\
-             ensure chat\nensure welcome\nensure hello\nensure probe\n",
+            format!(
+                "sv_hostname \"Test Server\"\nsv_maxclients 8\nsv_tickrate 60\nsv_streamdistance 100\n\
+                 endpoint_add_tcp \"127.0.0.1:0\"\nset welcome_message \"hi there\"\n\
+                 ensure chat\nensure welcome\nensure hello\nensure probe\n{extra}"
+            ),
         )
         .unwrap();
 
@@ -938,6 +945,64 @@ fn players_get_in_and_out_of_vehicles_from_scripts_on_both_sides() {
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
         alice.execute_command("getin");
         until("the refusal", || lines.contains("refused: too far")).await;
+        h.shutdown().await;
+    });
+}
+
+#[test]
+fn a_server_password_lets_in_who_sends_it_and_drops_who_does_not() {
+    run(async {
+        let h =
+            Harness::boot_with("set password secret\nset password_seconds 1\nensure password\n")
+                .await;
+
+        let (alice, _) = h.join("Alice").await;
+        alice.execute_command("login secret");
+        let (bob, _) = h.join("Bob").await;
+        bob.execute_command("login guess");
+        let (carol, _) = h.join("Carol").await;
+
+        until("the wrong password and the silent player dropped", || {
+            (!bob.is_connected() && !carol.is_connected()).then_some(())
+        })
+        .await;
+        pause(500).await;
+        assert!(alice.is_connected());
+        {
+            let log = h.server_log.borrow();
+            assert!(log
+                .iter()
+                .any(|l| l.contains("Alice") && l.contains("logged in")));
+            assert!(log.iter().any(|l| l.contains("wrong password from Bob")));
+            assert!(log
+                .iter()
+                .any(|l| l.contains("Carol") && l.contains("no password in time")));
+        }
+        h.shutdown().await;
+    });
+}
+
+#[test]
+fn every_client_gets_the_servers_world_clock_weather_and_profile() {
+    run(async {
+        let h = Harness::boot_with(
+            "set world_time 21:30\nset world_frozen 1\nset world_weather rain\n\
+             set world_profile peds=10,traffic=20\nensure world\n",
+        )
+        .await;
+
+        let (alice, lines) = h.join("Alice").await;
+        until("the world state at Alice", || {
+            alice.execute_command("world");
+            lines.contains("world: 21:30:00, 2000 ms a game minute (frozen), weather \"rain\", profile \"peds=10,traffic=20\"")
+        })
+        .await;
+        h.app.console_line("worldtime 06:15");
+        until("the new time at Alice", || {
+            alice.execute_command("world");
+            lines.contains("world: 06:15:00")
+        })
+        .await;
         h.shutdown().await;
     });
 }
