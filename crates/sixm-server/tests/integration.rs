@@ -101,8 +101,9 @@ impl Harness {
 local function describe(id)
   local v = GetPlayerVelocity(id)
   local f = GetPlayerFlags(id)
-  return ('model=%x v=%.2f,%.2f,%.2f flags=%d vehicle=%s aiming=%s'):format(
-    GetPlayerModel(id), v.x, v.y, v.z, f, f & PlayerFlags.IN_VEHICLE ~= 0, f & PlayerFlags.AIMING ~= 0)
+  return ('model=%x v=%.2f,%.2f,%.2f flags=%d vehicle=%s aiming=%s jumping=%s'):format(
+    GetPlayerModel(id), v.x, v.y, v.z, f, f & PlayerFlags.IN_VEHICLE ~= 0, f & PlayerFlags.AIMING ~= 0,
+    f & PlayerFlags.JUMPING ~= 0)
 end
 "#;
         std::fs::write(
@@ -470,10 +471,11 @@ fn scripts_read_model_velocity_and_flags_on_both_sides() {
             vz: 0.25,
             // Above 2^63: scripts get a negative integer with the same bits, which `%x` prints back.
             model: 0xDEAD_BEEF_CAFE_F00D,
-            flags: flags::IN_VEHICLE | flags::DEAD,
+            flags: flags::IN_VEHICLE | flags::DEAD | flags::JUMPING,
             ..EntityState::default()
         });
-        let expected = "model=deadbeefcafef00d v=1.50,-2.00,0.25 flags=9 vehicle=true aiming=false";
+        let expected =
+            "model=deadbeefcafef00d v=1.50,-2.00,0.25 flags=41 vehicle=true aiming=false jumping=true";
 
         until("the server to know Alice's state", || {
             h.app

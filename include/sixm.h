@@ -65,6 +65,7 @@ extern "C" {
 #define SIXM_FLAG_SHOOTING   0x0004u
 #define SIXM_FLAG_DEAD       0x0008u
 #define SIXM_FLAG_SPRINTING  0x0010u
+#define SIXM_FLAG_JUMPING    0x0020u
 
 typedef struct sixm_client sixm_client;
 
