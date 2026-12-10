@@ -391,7 +391,7 @@ framework layer to call into.
 - [ ] Launcher builds for Linux, an installer, automatic updates
 - [ ] Delta-compressed snapshots
 - [ ] UDP transport ([#6](https://github.com/CodingRule/SixM/issues/6))
-- [ ] Entity ownership and vehicles
+- [ ] Entity ownership and vehicles. Design: [docs/vehicles.md](docs/vehicles.md)
 - [ ] Server-authoritative validation
 - [ ] State bags
 - [ ] Additional script runtimes (JavaScript, C#)? Undecided
