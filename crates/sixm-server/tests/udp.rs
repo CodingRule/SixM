@@ -395,3 +395,26 @@ fn a_snapshot_too_large_for_one_datagram_arrives_in_pieces() {
         assert!(a.uses_udp() && server.uses_udp(a.id()));
     });
 }
+
+#[test]
+fn a_server_whose_udp_port_is_taken_starts_without_udp() {
+    run(async {
+        // Something else holds the UDP number; the TCP one is free.
+        let holder = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = holder.local_addr().unwrap().port();
+        let server = Server::new(ServerOptions {
+            port,
+            host: "127.0.0.1".to_string(),
+            logger: Logger::silent(),
+            ..ServerOptions::default()
+        })
+        .unwrap();
+        assert_eq!(server.start().await.unwrap(), port);
+        let raw = Raw::join(port, "Raw").await;
+        assert!(raw.welcome.get("udp").is_none());
+        let (a, b) = (player(port, "Alice").await, player(port, "Bob").await);
+        a.set_coords(3.0, 0.0, 0.0);
+        until("Bob to see Alice", || x_of(&b, a.id()) == Some(3.0)).await;
+        assert!(!a.uses_udp());
+    });
+}

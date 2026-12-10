@@ -312,27 +312,50 @@ impl Server {
                 ));
             }
         }
-        let listener = std::net::TcpListener::bind((inner.host.as_str(), inner.requested_port))?;
+        let host = inner.host.as_str();
+        let bind_udp = |port: u16| {
+            std::net::UdpSocket::bind((host, port))
+                .and_then(|s| s.set_nonblocking(true).map(|()| s))
+                .and_then(UdpSocket::from_std)
+        };
+        let (listener, udp) = if inner.udp_enabled && inner.requested_port == 0 {
+            // Any free port: look for a number free on both, since the system
+            // may hold a UDP number whose TCP twin is free (Windows reserves
+            // ranges per protocol). After a few tries, TCP alone.
+            let mut found = None;
+            for _ in 0..16 {
+                let listener = std::net::TcpListener::bind((host, 0))?;
+                let udp = bind_udp(listener.local_addr()?.port());
+                let both = udp.is_ok();
+                found = Some((listener, udp));
+                if both {
+                    break;
+                }
+            }
+            found.expect("at least one try")
+        } else {
+            let listener = std::net::TcpListener::bind((host, inner.requested_port))?;
+            let udp = if inner.udp_enabled {
+                bind_udp(listener.local_addr()?.port())
+            } else {
+                Err(std::io::Error::other("off"))
+            };
+            (listener, udp)
+        };
         listener.set_nonblocking(true)?;
         let listener = TcpListener::from_std(listener)?;
         let port = listener.local_addr()?.port();
-        let udp_socket = if inner.udp_enabled {
-            // The same address and port, for UDP. A server that cannot have it
-            // runs without, over the WebSocket only.
-            match std::net::UdpSocket::bind((inner.host.as_str(), port))
-                .and_then(|s| s.set_nonblocking(true).map(|()| s))
-                .and_then(UdpSocket::from_std)
-            {
-                Ok(socket) => Some(Rc::new(socket)),
-                Err(err) => {
+        // A server that cannot have the UDP port runs without, over the WebSocket only.
+        let udp_socket = match udp {
+            Ok(socket) => Some(Rc::new(socket)),
+            Err(err) => {
+                if inner.udp_enabled {
                     inner.log.warn(format!(
                         "UDP port {port} unavailable ({err}); players use the WebSocket only"
                     ));
-                    None
                 }
+                None
             }
-        } else {
-            None
         };
 
         inner.lifecycle.set(Lifecycle::Running);
