@@ -225,6 +225,20 @@ any model, alive when it is dead. Do not grant, punish or pay out on them alone.
 Positions, headings, velocities, models and flags are reported by clients. There is no server-authoritative
 validation yet, so do not treat them as proof of anything.
 
+### Voice
+
+The server passes a player's voice to the players within `sv_voicedistance` metres. Scripts decide who may
+speak:
+
+| Function | What it does |
+|---|---|
+| `SetPlayerVoiceMuted(id, muted)` | Stop (or resume) relaying a player's voice. Returns `false` when there is no such player |
+| `IsPlayerVoiceMuted(id)` | Whether a script muted the player |
+| `GetVoiceRange()` | How far voices carry, in metres; `0` when voice is off |
+
+A mute lasts until the player leaves. The relay is tested with clients that send bytes; no SixM client records
+or plays sound yet, so nothing is audible today.
+
 ## Local player and others (client)
 
 | Function | Avail. | Returns |

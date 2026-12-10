@@ -32,6 +32,10 @@ pub mod bin {
     pub const SNAPSHOT: u8 = 2;
     /// client -> server: the state of a shared entity this client owns.
     pub const ENTITY_STATE: u8 = 3;
+    /// client -> server: one frame of this player's encoded voice.
+    pub const VOICE: u8 = 4;
+    /// server -> client: one frame of another player's voice, for those in voice range.
+    pub const VOICE_FROM: u8 = 5;
 }
 
 /// Bit flags in [`EntityState::flags`].
@@ -596,6 +600,64 @@ pub fn decode_snapshot(buf: &[u8], baseline: &Baseline) -> Option<Snapshot> {
     (r.at == buf.len()).then_some(snapshot)
 }
 
+/// The most bytes of encoded audio one voice frame may carry.
+pub const MAX_VOICE_PAYLOAD: usize = 1024;
+const VOICE_HEADER: usize = 1 + 2; // type + seq
+const VOICE_FROM_HEADER: usize = 1 + 2 + 2; // type + speaker + seq
+
+/// client -> server. The payload is encoded audio the server does not look
+/// into. `None` when it is empty or longer than [`MAX_VOICE_PAYLOAD`].
+pub fn encode_voice(seq: u16, payload: &[u8]) -> Option<Vec<u8>> {
+    if payload.is_empty() || payload.len() > MAX_VOICE_PAYLOAD {
+        return None;
+    }
+    let mut out = Vec::with_capacity(VOICE_HEADER + payload.len());
+    out.push(bin::VOICE);
+    out.extend_from_slice(&seq.to_le_bytes());
+    out.extend_from_slice(payload);
+    Some(out)
+}
+
+/// `None` when the frame is malformed, empty or too long.
+pub fn decode_voice(buf: &[u8]) -> Option<(u16, &[u8])> {
+    if buf.len() <= VOICE_HEADER
+        || buf.len() > VOICE_HEADER + MAX_VOICE_PAYLOAD
+        || buf[0] != bin::VOICE
+    {
+        return None;
+    }
+    Some((u16::from_le_bytes([buf[1], buf[2]]), &buf[VOICE_HEADER..]))
+}
+
+/// server -> client: `payload` as `speaker` sent it. `None` under the same
+/// conditions as [`encode_voice`].
+pub fn encode_voice_from(speaker: u16, seq: u16, payload: &[u8]) -> Option<Vec<u8>> {
+    if payload.is_empty() || payload.len() > MAX_VOICE_PAYLOAD {
+        return None;
+    }
+    let mut out = Vec::with_capacity(VOICE_FROM_HEADER + payload.len());
+    out.push(bin::VOICE_FROM);
+    out.extend_from_slice(&speaker.to_le_bytes());
+    out.extend_from_slice(&seq.to_le_bytes());
+    out.extend_from_slice(payload);
+    Some(out)
+}
+
+/// `(speaker, seq, payload)`; `None` when the frame is malformed, empty or too long.
+pub fn decode_voice_from(buf: &[u8]) -> Option<(u16, u16, &[u8])> {
+    if buf.len() <= VOICE_FROM_HEADER
+        || buf.len() > VOICE_FROM_HEADER + MAX_VOICE_PAYLOAD
+        || buf[0] != bin::VOICE_FROM
+    {
+        return None;
+    }
+    Some((
+        u16::from_le_bytes([buf[1], buf[2]]),
+        u16::from_le_bytes([buf[3], buf[4]]),
+        &buf[VOICE_FROM_HEADER..],
+    ))
+}
+
 /// One entry of the player list in a `welcome`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlayerInfo {
@@ -654,6 +716,10 @@ pub enum Msg {
         /// Everyone already connected, not including the receiver.
         players: Vec<PlayerInfo>,
         resources: Vec<ClientResource>,
+        /// How far a player's voice carries, in metres. Absent when the server
+        /// relays no voice: a client must then send no `VOICE` frames.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        voice_range: Option<f32>,
     },
     /// server -> client, instead of `welcome`; the connection is closed after it.
     Reject {
@@ -1036,6 +1102,44 @@ mod tests {
     }
 
     #[test]
+    fn voice_frames_round_trip_and_refuse_empty_or_oversized_audio() {
+        let audio = [9u8, 8, 7];
+        let up = encode_voice(513, &audio).unwrap();
+        assert_eq!(up, [4, 1, 2, 9, 8, 7]);
+        assert_eq!(decode_voice(&up), Some((513, &audio[..])));
+        let down = encode_voice_from(7, 513, &audio).unwrap();
+        assert_eq!(down, [5, 7, 0, 1, 2, 9, 8, 7]);
+        assert_eq!(decode_voice_from(&down), Some((7, 513, &audio[..])));
+
+        assert!(encode_voice(1, &[]).is_none());
+        assert!(encode_voice(1, &[0; MAX_VOICE_PAYLOAD + 1]).is_none());
+        assert!(encode_voice(1, &[0; MAX_VOICE_PAYLOAD]).is_some());
+        assert!(encode_voice_from(1, 1, &[]).is_none());
+        assert!(decode_voice(&up[..3]).is_none());
+        assert!(decode_voice(&down).is_none());
+        assert!(decode_voice_from(&up).is_none());
+        assert!(decode_voice_from(&down[..5]).is_none());
+        let mut long = vec![bin::VOICE, 0, 0];
+        long.extend_from_slice(&[0; MAX_VOICE_PAYLOAD + 1]);
+        assert!(decode_voice(&long).is_none());
+    }
+
+    #[test]
+    fn a_welcome_names_the_voice_range_only_when_the_server_relays_voice() {
+        let json = r#"{"t":"welcome","id":1,"name":"A","serverName":"S","tickRate":20,"maxPlayers":8,"players":[],"resources":[],"voiceRange":15.0}"#;
+        let Some(Msg::Welcome { voice_range, .. }) = Msg::decode(json) else {
+            panic!("not a welcome");
+        };
+        assert_eq!(voice_range, Some(15.0));
+        let Some(Msg::Welcome { voice_range, .. }) =
+            Msg::decode(&json.replace(r#","voiceRange":15.0"#, ""))
+        else {
+            panic!("not a welcome");
+        };
+        assert_eq!(voice_range, None);
+    }
+
+    #[test]
     fn control_messages_use_the_wire_field_names() {
         let hello = Msg::Hello {
             proto: PROTOCOL_VERSION,
@@ -1055,8 +1159,10 @@ mod tests {
             max_players: 32,
             players: vec![],
             resources: vec![],
+            voice_range: None,
         };
         let json: Value = serde_json::from_str(&welcome.encode()).unwrap();
+        assert!(json.get("voiceRange").is_none());
         assert_eq!(json["t"], "welcome");
         assert_eq!(json["serverName"], "S");
         assert_eq!(json["tickRate"], 20);

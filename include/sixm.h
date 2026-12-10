@@ -156,6 +156,10 @@ typedef struct sixm_callbacks {
     /* A seat request was refused: "no such vehicle", "no such seat",
        "too far" or "seat taken". */
     void (*seat_refused)(void* user, uint16_t vehicle, uint8_t seat, const char* reason);
+    /* One frame of another player's voice: `length` bytes of encoded audio,
+       valid only during the call. `seq` counts that player's frames and wraps;
+       a gap is a lost frame. NULL: voice is not played. */
+    void (*voice)(void* user, uint16_t from, uint16_t seq, const uint8_t* audio, size_t length);
 } sixm_callbacks;
 
 typedef struct sixm_options {
@@ -205,6 +209,23 @@ int sixm_client_set_state(sixm_client* client, const sixm_entity_state* state);
    snapshots, carried along their velocity for up to 250 ms when one is late.
    Model and flags are not delayed: they are the newest received. */
 size_t sixm_client_players(const sixm_client* client, sixm_player* out, size_t capacity);
+
+/*
+ * Voice. SixM carries encoded audio and never looks into it: recording,
+ * encoding, decoding and playing are your program's work, and every client of
+ * a server must use the same encoding. The server passes a frame to the
+ * players within voice range of the speaker and to nobody else.
+ */
+#define SIXM_MAX_VOICE_PAYLOAD 1024
+
+/* How far voices carry on this server, in metres. 0 while not connected and
+   when the server relays no voice. */
+float sixm_client_voice_range(const sixm_client* client);
+
+/* Send one frame of encoded audio as the local player's voice.
+   SIXM_E_INVALID_ARG for no audio or more than SIXM_MAX_VOICE_PAYLOAD bytes;
+   SIXM_E_NOT_CONNECTED also when the server relays no voice. */
+int sixm_client_send_voice(sixm_client* client, const uint8_t* audio, size_t length);
 
 /* Copy up to `capacity` vehicles in range to `out`; returns how many there are. */
 size_t sixm_client_vehicles(const sixm_client* client, sixm_vehicle* out, size_t capacity);

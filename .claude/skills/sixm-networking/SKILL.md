@@ -14,7 +14,8 @@ The full reference is `docs/protocol.md` and `docs/server-list.md`. This is the 
 - **JSON text frames** carry control: client sends `hello`, `event`, `ping`; server sends `welcome`, `reject`,
   `join`, `leave`, `pong`, `kick`, `event`. `welcome` carries every started resource's client scripts as text.
 - **Binary frames:** type byte `1` = `STATE` (client to server, the player's own state), `2` = `SNAPSHOT`
-  (server to client, the entities relevant to that client).
+  (server to client, the entities relevant to that client), `4` = `VOICE` (client to server, encoded audio the
+  server never decodes), `5` = `VOICE_FROM` (server to client, a speaker within `sv_voicedistance`).
 - **EntityState is 38 bytes:** `x y z` f32, `heading` f32, `vx vy vz` f32, `model` u64, `flags` u16. All
   little-endian.
 - Snapshots are sent at the tick rate (20 Hz by default) with distance-based culling. Only player state is

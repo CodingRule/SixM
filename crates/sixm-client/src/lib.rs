@@ -77,6 +77,10 @@ pub trait ClientListener {
     fn tick(&self, _client: &Client) {}
     /// The connection ended, for whatever reason.
     fn disconnected(&self, _reason: &str) {}
+    /// One frame of another player's voice, as that player's client encoded
+    /// it. The server sends it only while the speaker is within voice range.
+    /// `seq` counts the speaker's frames and wraps; a gap is a lost frame.
+    fn voice(&self, _from: u16, _seq: u16, _audio: &[u8]) {}
     /// The server made this client the owner of shared entity `id`: from now
     /// on it simulates it and reports it with [`Client::set_entity_state`].
     fn entity_owned(&self, _id: u16) {}
@@ -124,6 +128,9 @@ struct Inner {
     name: RefCell<String>,
     server_name: RefCell<String>,
     tick_rate: Cell<u32>,
+    /// From the welcome: how far voices carry, `None` when the server relays none.
+    voice_range: Cell<Option<f32>>,
+    voice_seq: Cell<u16>,
     ping: Cell<i32>,
     /// Bytes of snapshot frames received since the connection opened.
     snapshot_bytes: Cell<u64>,
@@ -232,6 +239,8 @@ impl Client {
             name: RefCell::new(name),
             server_name: RefCell::new(String::new()),
             tick_rate: Cell::new(20),
+            voice_range: Cell::new(None),
+            voice_seq: Cell::new(0),
             ping: Cell::new(-1),
             snapshot_bytes: Cell::new(0),
             baseline: RefCell::new(Baseline::default()),
@@ -491,6 +500,30 @@ impl Client {
         }
     }
 
+    /// How far voices carry on this server, in metres. `None` while not
+    /// connected and when the server relays no voice.
+    pub fn voice_range(&self) -> Option<f32> {
+        self.inner.voice_range.get()
+    }
+
+    /// Send one frame of encoded audio (at most
+    /// [`sixm_protocol::MAX_VOICE_PAYLOAD`] bytes) as this player's voice. The
+    /// server passes it to the players within voice range. False, and nothing
+    /// sent, when not connected, when the server relays no voice, or when the
+    /// frame is empty or too long.
+    pub fn send_voice(&self, audio: &[u8]) -> bool {
+        let inner = &self.inner;
+        if !inner.connected.get() || inner.voice_range.get().is_none() {
+            return false;
+        }
+        let seq = inner.voice_seq.get().wrapping_add(1);
+        let Some(frame) = sixm_protocol::encode_voice(seq, audio) else {
+            return false;
+        };
+        inner.voice_seq.set(seq);
+        inner.outgoing.send(Message::binary(frame)).is_ok()
+    }
+
     /// Whether a game is attached, i.e. scripts can call natives.
     pub fn has_game(&self) -> bool {
         self.inner.game.is_some()
@@ -567,6 +600,7 @@ impl Client {
             tick_rate,
             players,
             resources,
+            voice_range,
             ..
         } = welcome
         else {
@@ -579,6 +613,9 @@ impl Client {
         }
         *inner.server_name.borrow_mut() = server_name;
         inner.tick_rate.set(tick_rate.clamp(1, 120));
+        inner
+            .voice_range
+            .set(voice_range.filter(|range| range.is_finite() && *range > 0.0));
         {
             let mut known = inner.players.borrow_mut();
             for p in players {
@@ -685,6 +722,15 @@ impl Client {
     }
 
     fn on_binary(&self, data: &[u8]) {
+        if data.first() == Some(&sixm_protocol::bin::VOICE_FROM) {
+            if let Some((from, seq, audio)) = sixm_protocol::decode_voice_from(data) {
+                // Only players this client knows of: a frame can outlive its speaker.
+                if self.inner.players.borrow().contains_key(&from) {
+                    self.inner.listener.voice(from, seq, audio);
+                }
+            }
+            return;
+        }
         let counted = &self.inner.snapshot_bytes;
         counted.set(counted.get() + data.len() as u64);
         let decoded = decode_snapshot(data, &self.inner.baseline.borrow());
@@ -752,6 +798,7 @@ impl Client {
             return;
         }
         inner.connected.set(false);
+        inner.voice_range.set(None);
         let runtimes = std::mem::take(&mut *inner.runtimes.borrow_mut());
         for (_, runtime) in runtimes {
             runtime.destroy();

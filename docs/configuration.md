@@ -42,6 +42,7 @@ If there is no configuration file, the server logs a warning, uses the defaults 
 | `sv_streamdistance` | `sv_streamdistance 500` | `500` | Players further apart than this are not sent to each other. `0` or less means no limit |
 | `sv_entityReach` | `sv_entityReach 4` | `5` | How near, in metres, a player must be to a vehicle to take a seat in it |
 | `sv_maxEntitySpeed` | `sv_maxEntitySpeed 100` | `150` | Fastest a vehicle's owner may report it moving, in metres per second; a faster report is refused and counts as a strike ([vehicles.md](vehicles.md)) |
+| `sv_voicedistance` | `sv_voicedistance 15` | `15` | How far a player's voice carries, in metres. `0` or less turns voice off |
 | `sv_proxies` | `sv_proxies "127.0.0.1, 10.0.0.5"` | none | Reverse proxies whose `X-Forwarded-For` is believed. The header from any other peer is ignored |
 | `sv_master` | `sv_master "http://list.example.com:30110"` | none | Live master lists the server announces itself to, once a minute. Several are separated by spaces or commas. Without it the server announces nowhere. See [server-list.md](server-list.md) |
 | `sv_listing_address` | `sv_listing_address "play.example.com:443"` | the announcing IP and the server's port | The `host:port` a master should list instead of the bare IP address. It must resolve to this server |

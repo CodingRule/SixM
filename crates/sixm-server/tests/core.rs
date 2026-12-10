@@ -329,12 +329,46 @@ impl Client {
             .bins
             .borrow()
             .iter()
+            .filter(|b| b.first() != Some(&sixm_protocol::bin::VOICE_FROM))
             .map(|b| {
-                let snapshot = decode_snapshot(b, &baseline).expect("every binary frame decodes");
+                let snapshot = decode_snapshot(b, &baseline).expect("every snapshot decodes");
                 baseline = snapshot.baseline();
                 snapshot
             })
             .collect()
+    }
+
+    /// Every voice frame received so far, as `(speaker, seq, audio)`.
+    fn voices(&self) -> Vec<(u16, u16, Vec<u8>)> {
+        self.received
+            .bins
+            .borrow()
+            .iter()
+            .filter(|b| b.first() == Some(&sixm_protocol::bin::VOICE_FROM))
+            .map(|b| sixm_protocol::decode_voice_from(b).expect("every voice frame decodes"))
+            .map(|(speaker, seq, audio)| (speaker, seq, audio.to_vec()))
+            .collect()
+    }
+
+    fn voice(&self, seq: u16, audio: &[u8]) {
+        self.send_binary(sixm_protocol::encode_voice(seq, audio).unwrap());
+    }
+
+    /// Wait until a snapshot shows player `id` at this `x`. A player's frames are
+    /// handled in order, and so are the frames sent to one client: whatever the
+    /// server did with that player's earlier frames is done by then.
+    async fn sees_at(&self, id: u16, x: f32) {
+        until(&format!("player {id} at x = {x}"), || {
+            self.snapshots()
+                .iter()
+                .any(|(_, players)| {
+                    players
+                        .iter()
+                        .any(|(who, state)| *who == id && state.x == x)
+                })
+                .then_some(())
+        })
+        .await
     }
 
     /// Wait for a snapshot holding exactly `count` entities.
@@ -476,7 +510,7 @@ fn handshake_welcome_carries_id_server_info_existing_players_and_resources() {
         assert_eq!(
             a.welcome,
             json!({
-                "t": "welcome", "id": 1, "name": "Alice", "serverName": "Test Box", "tickRate": 30, "maxPlayers": 8,
+                "t": "welcome", "id": 1, "name": "Alice", "serverName": "Test Box", "tickRate": 30, "maxPlayers": 8, "voiceRange": 15.0,
                 "players": [],
                 "resources": [{ "name": "hud", "scripts": [{ "file": "client.lua", "code": "print('hi')" }] }],
             })
@@ -2348,4 +2382,121 @@ fn a_ban_file_that_cannot_be_read_stops_the_server_from_starting() {
     );
     // The file is left as it was for its owner to fix.
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ not json");
+}
+
+/// Three players on a line: `near` is 5 m from the speaker and `far` 100 m.
+/// Everyone is within streaming range of everyone.
+async fn speaker_near_and_far(port: u16) -> (Client, Client, Client) {
+    let speaker = Client::join(port, "Speaker").await;
+    let near = Client::join(port, "Near").await;
+    let far = Client::join(port, "Far").await;
+    speaker.state(1, at(0.0, 0.0, 0.0));
+    near.state(1, at(5.0, 0.0, 0.0));
+    far.state(1, at(100.0, 0.0, 0.0));
+    speaker.sees_at(near.id, 5.0).await;
+    speaker.sees_at(far.id, 100.0).await;
+    (speaker, near, far)
+}
+
+#[test]
+fn voice_reaches_the_players_in_voice_range_and_nobody_else() {
+    run(async {
+        let (server, port) = start(ServerOptions {
+            voice_range: 15.0,
+            ..options()
+        })
+        .await;
+        let (speaker, near, far) = speaker_near_and_far(port).await;
+
+        speaker.voice(7, &[1, 2, 3]);
+        speaker.voice(8, &[4]);
+        let heard = until("two voice frames", || {
+            Some(near.voices()).filter(|v| v.len() == 2)
+        })
+        .await;
+        assert_eq!(
+            heard,
+            vec![(speaker.id, 7, vec![1, 2, 3]), (speaker.id, 8, vec![4])]
+        );
+        // The speaker's move comes after both voice frames, for the far player too.
+        speaker.state(2, at(1.0, 0.0, 0.0));
+        far.sees_at(speaker.id, 1.0).await;
+        assert!(far.voices().is_empty());
+        assert!(speaker.voices().is_empty());
+        server.stop("test over").await;
+    });
+}
+
+#[test]
+fn a_muted_player_and_a_player_without_a_position_are_heard_by_nobody() {
+    run(async {
+        let (server, port) = start(options()).await;
+        let (speaker, near, _far) = speaker_near_and_far(port).await;
+        let silent = Client::join(port, "NoPosition").await;
+
+        assert!(server.set_voice_muted(speaker.id, true));
+        assert!(server.is_voice_muted(speaker.id));
+        assert!(!server.set_voice_muted(99, true));
+        speaker.voice(1, &[1]);
+        silent.voice(1, &[2]);
+        speaker.state(2, at(1.0, 0.0, 0.0));
+        near.sees_at(speaker.id, 1.0).await;
+        assert!(near.voices().is_empty());
+
+        assert!(server.set_voice_muted(speaker.id, false));
+        speaker.voice(3, &[3]);
+        let heard = until("the unmuted frame", || {
+            Some(near.voices()).filter(|v| !v.is_empty())
+        })
+        .await;
+        assert_eq!(heard, vec![(speaker.id, 3, vec![3])]);
+        server.stop("test over").await;
+    });
+}
+
+#[test]
+fn with_voice_off_the_welcome_names_no_range_and_voice_frames_are_ignored() {
+    run(async {
+        let (server, port) = start(ServerOptions {
+            voice_range: 0.0,
+            ..options()
+        })
+        .await;
+        let a = Client::connect(port).await;
+        a.hello("A");
+        assert!(a.next("welcome").await.get("voiceRange").is_none());
+        let b = Client::join(port, "B").await;
+        a.state(1, at(0.0, 0.0, 0.0));
+        b.state(1, at(1.0, 0.0, 0.0));
+        for seq in 0..20 {
+            a.voice(seq, &[1]);
+        }
+        a.state(2, at(2.0, 0.0, 0.0));
+        b.sees_at(1, 2.0).await;
+        assert!(b.voices().is_empty());
+        assert_eq!(server.player_count(), 2);
+        server.stop("test over").await;
+    });
+}
+
+#[test]
+fn a_welcome_names_the_voice_range_and_a_malformed_voice_frame_is_a_strike() {
+    run(async {
+        let (server, port) = start(ServerOptions {
+            max_strikes: 2,
+            ..options()
+        })
+        .await;
+        let a = Client::connect(port).await;
+        a.hello("A");
+        assert_eq!(a.next("welcome").await["voiceRange"], 15.0);
+        // A voice frame with no audio, twice: the second strike is the kick.
+        a.send_binary(vec![sixm_protocol::bin::VOICE, 0, 0]);
+        a.send_binary(vec![sixm_protocol::bin::VOICE, 1, 0]);
+        assert_eq!(
+            a.next("kick").await["reason"],
+            "too many malformed messages"
+        );
+        server.stop("test over").await;
+    });
 }
