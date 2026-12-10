@@ -684,6 +684,28 @@ impl ServerHandler for Hooks {
         *inner.dropping.borrow_mut() = None;
     }
 
+    fn entity_owner_changed(&self, id: u16, from: u16, to: u16) {
+        if let Some(inner) = self.inner.upgrade() {
+            inner.trigger_event(
+                "entityOwnerChanged",
+                &[Json::from(id), Json::from(from), Json::from(to)],
+                0,
+                false,
+            );
+        }
+    }
+
+    fn entity_state_refused(&self, id: u16, player: u16, reason: &str) {
+        if let Some(inner) = self.inner.upgrade() {
+            inner.trigger_event(
+                "entityStateRefused",
+                &[Json::from(id), Json::from(player), Json::from(reason)],
+                0,
+                false,
+            );
+        }
+    }
+
     fn net_event(&self, player: u16, name: &str, args: Vec<Json>) {
         let Some(inner) = self.inner.upgrade() else {
             return;
@@ -836,6 +858,10 @@ fn register_entities(inner: &Rc<Inner>, lua: &Lua, resource: &str) -> mlua::Resu
             entity_id(&id).is_some_and(|id| m.server.set_entity_coords(id, [x, y, z]))
         )
     );
+    native!("SetEntityOwner", |m, _lua, (id, player), (Value, Value)| {
+        let player = u16::try_from(player_id(&player)).unwrap_or(u16::MAX);
+        Ok(entity_id(&id).is_some_and(|id| m.server.set_entity_owner(id, player)))
+    });
     Ok(())
 }
 

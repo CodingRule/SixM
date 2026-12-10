@@ -356,3 +356,18 @@ fn the_connection_string_is_not_printed_with_the_settings() {
     assert!(!printed.contains("hunter2"), "{printed}");
     assert!(printed.contains("<set>"), "{printed}");
 }
+
+#[test]
+fn apply_config_reads_the_vehicle_speed_cap_and_refuses_a_bad_one() {
+    let good = apply_config(&parse_config("sv_maxEntitySpeed 90\n").commands);
+    assert_eq!(good.settings.max_entity_speed, Some(90.0));
+    assert!(good.errors.is_empty());
+    for bad in ["sv_maxEntitySpeed 0\n", "sv_maxEntitySpeed fast\n"] {
+        let applied = apply_config(&parse_config(bad).commands);
+        assert_eq!(applied.settings.max_entity_speed, None);
+        assert!(
+            applied.errors[0].message.contains("sv_maxEntitySpeed"),
+            "{bad}"
+        );
+    }
+}

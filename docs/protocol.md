@@ -66,6 +66,8 @@ nothing uses it yet.
 | `pong` | `ts` | Reply to `ping`, echoing `ts` exactly as it was sent |
 | `kick` | `reason` | The player is being removed. The connection is closed after it |
 | `event` | `name`, `args`, `src` | Trigger a net event on the client. `src` is `0`, meaning the server |
+| `own` | `id`, `epoch` | The client now simulates shared entity `id`. It starts from that entity's state in the next snapshot and reports it in `ENTITY_STATE` frames carrying `epoch` |
+| `disown` | `id` | The client no longer simulates shared entity `id` |
 
 Fields of `welcome`:
 
@@ -133,6 +135,7 @@ The first byte of a binary frame is its type.
 |---|---|---|---|
 | `1` | `STATE` | client → server | The sending player's own state |
 | `2` | `SNAPSHOT` | server → client | States of the entities relevant to that client |
+| `3` | `ENTITY_STATE` | client → server | The state of a shared entity the sending client owns |
 
 ### EntityState (38 bytes)
 
@@ -294,6 +297,30 @@ If player 3 then only moves along x, the next snapshot is 7 + 15 + 2 = 24 bytes:
 00 00 F0 41     z = 30.0
 00 00           entities: count = 0
 ```
+
+### ENTITY_STATE frame (client → server), 63 bytes
+
+Only the owner of a shared entity sends it, when the entity changes and at least once a second.
+
+| Offset | Size | Type | Field | Notes |
+|---:|---:|---|---|---|
+| 0 | 1 | uint8 | type | Always `3` |
+| 1 | 2 | uint16 | `id` | Entity id |
+| 3 | 2 | uint16 | `epoch` | The one the server gave in `own` |
+| 5 | 48 | float32 × 12 | `x` `y` `z`, `yaw` `pitch` `roll`, `vx` `vy` `vz`, `wx` `wy` `wz` | As in a snapshot entry |
+| 53 | 8 | uint64 | `model` | |
+| 61 | 2 | uint16 | `flags` | |
+
+The owner field is not sent: the server knows it. The server:
+
+- **drops the frame without a word** when the entity does not exist, the sender is not its owner, or `epoch` is not
+  the current one: after a handover, frames from the old owner may still be on their way;
+- **refuses it, as a strike,** when the entity moved further than `sv_maxEntitySpeed` allows since its last state
+  (with a metre of slack), or further than the stream distance in one step;
+- treats a frame that is not 63 bytes, or holds a number that is not finite, as malformed.
+
+Who owns what, and when it changes hands, is described in [vehicles.md](vehicles.md#ownership). A new owner that has
+not reported within 2 seconds loses the entity and is not given it again for 10 seconds.
 
 ### What it costs
 

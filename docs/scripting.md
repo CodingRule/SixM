@@ -273,9 +273,24 @@ and it moves only when a script moves it. Who simulates a vehicle, seats and dri
 | `GetEntityRotation(id)` | S C | `{ pitch, roll, yaw }` in degrees, or `nil` |
 | `GetEntityModel(id)` | S C | Its model key as an integer, `0` for an unknown id |
 | `GetEntityOwner(id)` | S C | The player who simulates it, `0` for the server; `nil` for an unknown id |
+| `SetEntityOwner(id, player)` | S | Hands it to `player` and keeps it there; `0` gives it back to the server and lets the rules below decide again. `false` for an unknown id or player |
+| `NetworkHasControlOfEntity(id)` | C | Whether this client owns it |
+| `SetEntityCoords(id, x, y, z)`, `SetEntityHeading(id, h)`, `SetEntityVelocity(id, x, y, z)` | C | Moves a vehicle this client owns; the change goes to the server on the next tick. `false` for one it does not own |
 
 A vehicle belongs to the resource that made it: stopping or restarting the resource removes it, so a restart does
 not leave copies behind.
+
+**Who simulates it.** The server hands each vehicle to one player, its owner, who moves it and reports it; the others
+see what the owner reports. A vehicle nobody owns goes to the nearest player in streaming range. An owner who walks
+off (more than half the stream distance) hands it to a player at least 10 m nearer. When the owner leaves, it goes to
+the next nearest, or back to the server. A new owner whose game does not report the vehicle within 2 seconds loses it.
+A report that moves the vehicle faster than `sv_maxEntitySpeed`, or further than the stream distance at once, is
+refused and counts as a strike.
+
+| Event | Side | Arguments |
+|---|:-:|---|
+| `entityOwnerChanged` | S | `id`, `from`, `to`: the old and new owner, `0` for the server |
+| `entityStateRefused` | S | `id`, `player`, `reason` (`"too fast"` or `"jump"`) |
 
 ```lua
 -- server

@@ -10,8 +10,8 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use sixm_protocol::{
-    decode_snapshot, encode_state, Baseline, ClientResource, ClientScript, EntityState,
-    MAX_EVENT_NAME_LENGTH, PROTOCOL_VERSION,
+    decode_snapshot, encode_entity_state, encode_state, Baseline, ClientResource, ClientScript,
+    EntityState, SharedEntity, MAX_EVENT_NAME_LENGTH, PROTOCOL_VERSION,
 };
 use sixm_server::{
     ConnectDecision, ConnectInfo, Logger, PlayerInfo, Server, ServerHandler, ServerOptions,
@@ -1914,10 +1914,9 @@ fn a_vehicle_is_streamed_to_players_near_it_and_leaves_when_deleted() {
         .await;
         let (id, state) = seen.entities[0];
         assert_eq!(id, car);
-        assert_eq!(
-            (state.x, state.yaw, state.model, state.owner),
-            (10.0, 10.0, 0xABCD, 0)
-        );
+        assert_eq!((state.x, state.yaw, state.model), (10.0, 10.0, 0xABCD));
+        // Nobody owned it, so it goes to the nearest player in range.
+        assert!(state.owner == 0 || state.owner == near.id);
         // Out of range: never sent.
         sleep(ms(50)).await;
         assert!(far.decoded().iter().all(|s| s.entities.is_empty()));
@@ -1971,4 +1970,157 @@ fn entity_ids_are_their_own_space_count_up_and_are_not_reused_at_once() {
         server.create_entity("r", 1, [0.0; 3], 0.0).unwrap();
     }
     assert_eq!(server.create_entity("r", 1, [0.0; 3], 0.0), None);
+}
+
+// ------------------------------------------------------------------- ownership
+
+/// The `own` a client got for entity `id`: its epoch.
+async fn owns(client: &Client, id: u16) -> u16 {
+    let own = client.next("own").await;
+    assert_eq!(own["id"], id);
+    own["epoch"].as_u64().unwrap() as u16
+}
+
+fn entity_at(x: f32, y: f32) -> SharedEntity {
+    SharedEntity {
+        x,
+        y,
+        model: 0xABCD,
+        ..SharedEntity::default()
+    }
+}
+
+#[test]
+fn an_entity_goes_to_the_nearest_player_who_reports_it_and_others_are_ignored() {
+    run(async {
+        let (server, port) = start(ServerOptions {
+            tick_rate: 100,
+            stream_distance: 200.0,
+            ..options()
+        })
+        .await;
+        let car = server.create_entity("test", 0xABCD, [0.0; 3], 0.0).unwrap();
+        let near = Client::join(port, "Near").await;
+        let far = Client::join(port, "Far").await;
+        far.state(1, at(50.0, 0.0, 0.0));
+        near.state(1, at(5.0, 0.0, 0.0));
+        let epoch = owns(&near, car).await;
+        until("the owner in the snapshot", || {
+            near.decoded()
+                .last()
+                .and_then(|s| s.entities.first().copied())
+                .filter(|(_, e)| e.owner == near.id)
+        })
+        .await;
+        assert!(!far.has("own"));
+
+        // The owner's report, with its epoch, is the entity's state now.
+        near.send_binary(encode_entity_state(car, epoch, &entity_at(1.0, 0.0)));
+        until("the report", || {
+            (server.entity(car).unwrap().x == 1.0).then_some(())
+        })
+        .await;
+        assert_eq!(server.entity(car).unwrap().owner, near.id);
+        // An old epoch, and someone who is not the owner: dropped, no strike.
+        near.send_binary(encode_entity_state(
+            car,
+            epoch.wrapping_sub(1),
+            &entity_at(2.0, 0.0),
+        ));
+        far.send_binary(encode_entity_state(car, epoch, &entity_at(3.0, 0.0)));
+        sleep(ms(50)).await;
+        assert_eq!(server.entity(car).unwrap().x, 1.0);
+        // Faster than the server allows: refused, and a strike.
+        near.send_binary(encode_entity_state(car, epoch, &entity_at(150.0, 0.0)));
+        sleep(ms(50)).await;
+        assert_eq!(server.entity(car).unwrap().x, 1.0);
+        assert_eq!(server.player_count(), 2, "one strike does not kick");
+    });
+}
+
+#[test]
+fn a_silent_owner_loses_the_entity_and_is_passed_over_for_a_while() {
+    run(async {
+        let (server, port) = start(ServerOptions {
+            tick_rate: 100,
+            owner_timeout_ms: 200,
+            ..options()
+        })
+        .await;
+        let car = server.create_entity("test", 1, [0.0; 3], 0.0).unwrap();
+        let quiet = Client::join(port, "Quiet").await;
+        quiet.state(1, at(1.0, 0.0, 0.0));
+        owns(&quiet, car).await;
+        // Never reports: taken back.
+        quiet.next("disown").await;
+        assert_eq!(server.entity(car).unwrap().owner, 0);
+        // The only player around, but passed over: it stays with the server.
+        sleep(ms(300)).await;
+        assert_eq!(server.entity(car).unwrap().owner, 0);
+        assert!(!quiet.has("own"));
+    });
+}
+
+#[test]
+fn an_entity_follows_its_owner_out_and_changes_hands_when_they_drive_far() {
+    run(async {
+        let (server, port) = start(ServerOptions {
+            tick_rate: 100,
+            stream_distance: 200.0,
+            ..options()
+        })
+        .await;
+        let car = server.create_entity("test", 1, [0.0; 3], 0.0).unwrap();
+        let a = Client::join(port, "A").await;
+        a.state(1, at(1.0, 0.0, 0.0));
+        let first = owns(&a, car).await;
+        a.send_binary(encode_entity_state(car, first, &entity_at(0.0, 0.0)));
+        let b = Client::join(port, "B").await;
+        b.state(1, at(20.0, 0.0, 0.0));
+        sleep(ms(50)).await;
+        assert!(!b.has("own"), "A is near enough to keep it");
+
+        // A walks off, further than half the stream distance; B is much nearer.
+        a.state(2, at(150.0, 0.0, 0.0));
+        a.next("disown").await;
+        let second = owns(&b, car).await;
+        assert_ne!(first, second, "a new epoch");
+
+        // B leaves: back to A, the only one left in range.
+        drop(b);
+        let third = owns(&a, car).await;
+        assert_ne!(second, third);
+        assert_eq!(server.entity(car).unwrap().owner, a.id);
+    });
+}
+
+#[test]
+fn a_script_can_pin_the_owner_and_let_the_rules_decide_again() {
+    run(async {
+        let (server, port) = start(ServerOptions {
+            tick_rate: 100,
+            stream_distance: 200.0,
+            ..options()
+        })
+        .await;
+        let car = server.create_entity("test", 1, [0.0; 3], 0.0).unwrap();
+        let far = Client::join(port, "Far").await;
+        let near = Client::join(port, "Near").await;
+        far.state(1, at(150.0, 0.0, 0.0));
+        near.state(1, at(1.0, 0.0, 0.0));
+        owns(&near, car).await;
+        assert!(server.set_entity_owner(car, far.id));
+        near.next("disown").await;
+        let epoch = owns(&far, car).await;
+        far.send_binary(encode_entity_state(car, epoch, &entity_at(0.0, 0.0)));
+        sleep(ms(100)).await;
+        assert_eq!(
+            server.entity(car).unwrap().owner,
+            far.id,
+            "pinned, although far"
+        );
+        assert!(!server.set_entity_owner(car, 999), "no such player");
+        assert!(server.set_entity_owner(car, 0));
+        owns(&near, car).await;
+    });
 }

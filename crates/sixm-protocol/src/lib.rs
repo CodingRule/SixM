@@ -29,6 +29,8 @@ pub mod bin {
     pub const STATE: u8 = 1;
     /// server -> client: states of the entities relevant to that client.
     pub const SNAPSHOT: u8 = 2;
+    /// client -> server: the state of a shared entity this client owns.
+    pub const ENTITY_STATE: u8 = 3;
 }
 
 /// Bit flags in [`EntityState::flags`].
@@ -398,6 +400,54 @@ where
     out
 }
 
+const ENTITY_STATE_SIZE: usize = 1 + 2 + 2 + 12 * 4 + 8 + 2;
+
+/// client -> server: the state of shared entity `id`, as its owner simulates
+/// it. `epoch` is the one the server gave in `own`; the server drops a state
+/// with any other. The owner field is not sent: the server knows it.
+pub fn encode_entity_state(id: u16, epoch: u16, e: &SharedEntity) -> Vec<u8> {
+    let mut out = Vec::with_capacity(ENTITY_STATE_SIZE);
+    out.push(bin::ENTITY_STATE);
+    out.extend_from_slice(&id.to_le_bytes());
+    out.extend_from_slice(&epoch.to_le_bytes());
+    for f in e.floats() {
+        out.extend_from_slice(&f.to_le_bytes());
+    }
+    out.extend_from_slice(&e.model.to_le_bytes());
+    out.extend_from_slice(&e.flags.to_le_bytes());
+    out
+}
+
+/// `(id, epoch, state)`, or `None` when the frame is malformed or holds a
+/// non-finite number. The state's `owner` is left at 0.
+pub fn decode_entity_state(buf: &[u8]) -> Option<(u16, u16, SharedEntity)> {
+    if buf.len() != ENTITY_STATE_SIZE || buf[0] != bin::ENTITY_STATE {
+        return None;
+    }
+    let mut r = Reader { buf, at: 1 };
+    let id = r.u16()?;
+    let epoch = r.u16()?;
+    let [x, y, z, yaw, pitch, roll, vx, vy, vz, wx, wy, wz]: [f32; 12] = r.floats()?;
+    let e = SharedEntity {
+        x,
+        y,
+        z,
+        yaw,
+        pitch,
+        roll,
+        vx,
+        vy,
+        vz,
+        wx,
+        wy,
+        wz,
+        model: r.u64()?,
+        owner: 0,
+        flags: r.u16()?,
+    };
+    e.is_sane().then_some((id, epoch, e))
+}
+
 /// Reads bytes off the front of a frame.
 struct Reader<'a> {
     buf: &'a [u8],
@@ -603,6 +653,16 @@ pub enum Msg {
     /// server -> client, right before the server closes the connection.
     Kick {
         reason: String,
+    },
+    /// server -> client: simulate shared entity `id` from now on, sending its
+    /// state in `ENTITY_STATE` frames that carry `epoch`.
+    Own {
+        id: u16,
+        epoch: u16,
+    },
+    /// server -> client: stop simulating shared entity `id`.
+    Disown {
+        id: u16,
     },
 }
 
@@ -861,6 +921,29 @@ mod tests {
             decode_snapshot(&both, &none).unwrap().entities,
             vec![(9, car())]
         );
+    }
+
+    #[test]
+    fn an_entity_state_round_trips_and_refuses_what_is_wrong() {
+        let mut e = car();
+        let buf = encode_entity_state(700, 3, &e);
+        assert_eq!(buf.len(), 63);
+        e.owner = 0;
+        assert_eq!(decode_entity_state(&buf), Some((700, 3, e)));
+        assert!(decode_entity_state(&buf[..62]).is_none());
+        let mut wrong_type = buf.clone();
+        wrong_type[0] = bin::STATE;
+        assert!(decode_entity_state(&wrong_type).is_none());
+        let nan = SharedEntity {
+            roll: f32::NAN,
+            ..car()
+        };
+        assert!(decode_entity_state(&encode_entity_state(1, 1, &nan)).is_none());
+        assert_eq!(
+            Msg::decode(r#"{"t":"own","id":7,"epoch":2}"#),
+            Some(Msg::Own { id: 7, epoch: 2 })
+        );
+        assert_eq!(Msg::Disown { id: 7 }.encode(), r#"{"t":"disown","id":7}"#);
     }
 
     #[test]

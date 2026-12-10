@@ -45,6 +45,8 @@ pub struct Settings {
     pub host: Option<String>,
     pub tick_rate: Option<u32>,
     pub stream_distance: Option<f32>,
+    /// Fastest a shared entity may move, m/s (`sv_maxEntitySpeed`).
+    pub max_entity_speed: Option<f32>,
     /// Proxies whose `X-Forwarded-For` is believed, by address.
     pub trusted_proxies: Option<Vec<std::net::IpAddr>>,
     pub tags: Option<Vec<String>>,
@@ -288,6 +290,15 @@ fn apply_setting(settings: &mut Settings, key: &str, value: &str) -> Option<Resu
                 "sv_streamdistance must be a number (got \"{value}\")"
             )),
         },
+        "sv_maxentityspeed" => match value.trim().parse::<f32>().ok().filter(|n| n.is_finite() && *n > 0.0) {
+            Some(n) => {
+                settings.max_entity_speed = Some(n);
+                Ok(())
+            }
+            None => Err(format!(
+                "sv_maxEntitySpeed must be a number above 0 (got \"{value}\")"
+            )),
+        },
         "sv_proxies" => {
             let mut proxies = Vec::new();
             for part in value.split([',', ' ']).filter(|p| !p.trim().is_empty()) {
@@ -399,6 +410,7 @@ fn is_setting_convar(key: &str) -> bool {
             | "sv_host"
             | "sv_tickrate"
             | "sv_streamdistance"
+            | "sv_maxentityspeed"
             | "sv_proxies"
             | "sv_master"
             | "sv_listing_address"

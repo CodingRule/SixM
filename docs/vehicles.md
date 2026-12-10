@@ -1,10 +1,9 @@
 # Vehicles and entity ownership
 
 > [!NOTE]
-> This is a design note for [#24](https://github.com/CodingRule/SixM/issues/24). **Step 1 is implemented**: server
-> scripts make vehicles, owned by the server, and snapshots carry them to the players near them (protocol 4,
-> [scripting.md](scripting.md#vehicles)). Ownership, seats and the embedding interface are not. Each later step at
-> the end would be its own issue.
+> This is a design note for [#24](https://github.com/CodingRule/SixM/issues/24). **Steps 1 and 2 are implemented**:
+> server scripts make vehicles, snapshots carry them to the players near them, and one player at a time owns and
+> moves each (protocol 4, [scripting.md](scripting.md#vehicles)). Seats and the embedding interface are not.
 
 SixM synchronises one thing today: each player's own state, sent by that player. A world also has vehicles, and
 later objects and non-player characters. Each of these needs:
@@ -191,7 +190,7 @@ Each is its own issue and pull request, testable with the headless client:
 1. **Server entities, no owners.** `CreateVehicle` and `DeleteEntity` from server scripts; entities in the
    snapshot; the headless client lists them. Nothing moves. **Done.**
 2. **Ownership.** `ENTITY_STATE`, epochs, `own` and `disown`, and the handover rules, with bots taking cars and
-   leaving. The speed and jump checks.
+   leaving. The speed and jump checks. **Done.**
 3. **Seats.** `vehicle` and `seat` in `STATE`, seat claims, the occupant functions and events.
 4. **Embedding.** The C interface additions and their callbacks.
 
@@ -201,7 +200,7 @@ Each is its own issue and pull request, testable with the headless client:
   A quaternion (16 bytes, or 7 to 8 packed) is more robust. Which one does a game host find easier to hand over?
 - **Reach and margins:** the reach for taking the driver's seat, and the distance margin for handovers, are guesses
   until someone drives with real latency. Should they be settings from the start?
-- **Server-owned movement:** should a parked, server-owned vehicle that a player bumps be handed to that player at
-  once, so it can be pushed?
+- **Pushing parked cars:** settled by the rules above. A vehicle nobody drives goes to the nearest player in range,
+  so whoever is close enough to bump it is already simulating it.
 - **Two owners fighting over a collision** (two players' cars hitting each other) is left to the clients. Good
   enough for a first version?

@@ -17,8 +17,8 @@ use sixm_lua::mlua::{self, Lua, Value, Variadic};
 use sixm_lua::{lua_to_json, Host, LuaRuntime, Side};
 use sixm_protocol::command::split_command;
 use sixm_protocol::{
-    decode_snapshot, encode_state, sanitize_name, Baseline, ClientResource, Msg, SharedEntity,
-    COMMAND_EVENT,
+    decode_snapshot, encode_entity_state, encode_state, sanitize_name, Baseline, ClientResource,
+    Msg, SharedEntity, COMMAND_EVENT,
 };
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
@@ -74,7 +74,29 @@ pub trait ClientListener {
     fn tick(&self, _client: &Client) {}
     /// The connection ended, for whatever reason.
     fn disconnected(&self, _reason: &str) {}
+    /// The server made this client the owner of shared entity `id`: from now
+    /// on it simulates it and reports it with [`Client::set_entity_state`].
+    fn entity_owned(&self, _id: u16) {}
+    /// This client no longer owns shared entity `id`.
+    fn entity_disowned(&self, _id: u16) {}
 }
+
+/// A shared entity this client owns.
+struct Owned {
+    /// The epoch the server gave with `own`; every report carries it.
+    epoch: u16,
+    /// Its state as this client simulates it; `None` until the next snapshot
+    /// gives the one to start from.
+    state: Option<SharedEntity>,
+    /// Changed since the last report.
+    dirty: bool,
+    /// When it was last reported.
+    sent: Option<Instant>,
+}
+
+/// An owned entity that has not changed is still reported this often, so the
+/// server knows its owner is there.
+const OWNED_REPORT_EVERY: Duration = Duration::from_secs(1);
 
 /// Another player, as this client knows them.
 #[derive(Clone, Debug, PartialEq)]
@@ -100,6 +122,8 @@ struct Inner {
     baseline: RefCell<Baseline>,
     /// Shared entities (vehicles) in streaming range, by entity id.
     entities: RefCell<BTreeMap<u16, SharedEntity>>,
+    /// The shared entities this client owns, by entity id.
+    owned: RefCell<BTreeMap<u16, Owned>>,
     state: Cell<EntityState>,
     dirty: Cell<bool>,
     seq: Cell<u32>,
@@ -198,6 +222,7 @@ impl Client {
             snapshot_bytes: Cell::new(0),
             baseline: RefCell::new(Baseline::default()),
             entities: RefCell::new(BTreeMap::new()),
+            owned: RefCell::new(BTreeMap::new()),
             state: Cell::new(EntityState::default()),
             dirty: Cell::new(true),
             seq: Cell::new(0),
@@ -327,6 +352,56 @@ impl Client {
     /// One shared entity in streaming range.
     pub fn entity(&self, id: u16) -> Option<SharedEntity> {
         self.inner.entities.borrow().get(&id).copied()
+    }
+
+    /// Whether this client owns (simulates) shared entity `id`.
+    pub fn owns(&self, id: u16) -> bool {
+        self.inner.owned.borrow().contains_key(&id)
+    }
+
+    /// The shared entities this client owns.
+    pub fn owned_entities(&self) -> Vec<u16> {
+        self.inner.owned.borrow().keys().copied().collect()
+    }
+
+    /// Sets the state of a shared entity this client owns; it is reported on
+    /// the next tick. False when this client does not own it, has not had
+    /// its starting state yet, or a number is not finite.
+    pub fn set_entity_state(&self, id: u16, state: SharedEntity) -> bool {
+        let mut owned = self.inner.owned.borrow_mut();
+        let Some(o) = owned.get_mut(&id) else {
+            return false;
+        };
+        if o.state.is_none() || !state.is_sane() {
+            return false;
+        }
+        let state = SharedEntity {
+            owner: self.inner.id.get(),
+            ..state
+        };
+        o.state = Some(state);
+        o.dirty = true;
+        if let Some(shown) = self.inner.entities.borrow_mut().get_mut(&id) {
+            *shown = state;
+        }
+        true
+    }
+
+    /// Reports the owned entities that changed, and the others once a second.
+    fn report_owned(&self) {
+        let now = Instant::now();
+        for (id, o) in self.inner.owned.borrow_mut().iter_mut() {
+            let Some(state) = o.state else { continue };
+            let due = o
+                .sent
+                .map_or(true, |at| now.duration_since(at) >= OWNED_REPORT_EVERY);
+            if o.dirty || due {
+                let frame = encode_entity_state(*id, o.epoch, &state);
+                let _ = self.inner.outgoing.send(Message::binary(frame));
+                o.dirty = false;
+                o.sent = Some(now);
+            }
+        }
     }
 
     pub fn state(&self) -> EntityState {
@@ -515,6 +590,25 @@ impl Client {
                     reason
                 });
             }
+            Msg::Own { id, epoch } => {
+                // Also a fresh start after a script moved it: the next snapshot has the state.
+                inner.owned.borrow_mut().insert(
+                    id,
+                    Owned {
+                        epoch,
+                        state: None,
+                        dirty: true,
+                        sent: None,
+                    },
+                );
+                inner.listener.entity_owned(id);
+            }
+            Msg::Disown { id } => {
+                let was_owned = inner.owned.borrow_mut().remove(&id).is_some();
+                if was_owned {
+                    inner.listener.entity_disowned(id);
+                }
+            }
             _ => {}
         }
     }
@@ -528,7 +622,17 @@ impl Client {
         };
         *self.inner.baseline.borrow_mut() = snapshot.baseline();
         // Entities missing from the snapshot are out of range, or gone.
-        *self.inner.entities.borrow_mut() = snapshot.entities.iter().copied().collect();
+        let mut entities: BTreeMap<u16, SharedEntity> = snapshot.entities.iter().copied().collect();
+        // What this client owns is what it simulates; an owned entity just
+        // handed over starts from the server's state.
+        for (id, owned) in self.inner.owned.borrow_mut().iter_mut() {
+            match (&owned.state, entities.get_mut(id)) {
+                (Some(mine), Some(shown)) => *shown = *mine,
+                (None, Some(shown)) => owned.state = Some(*shown),
+                _ => {}
+            }
+        }
+        *self.inner.entities.borrow_mut() = entities;
         let entities = snapshot.players;
         let mut players = self.inner.players.borrow_mut();
         // Anyone missing from the snapshot is out of streaming range.
@@ -548,6 +652,9 @@ impl Client {
             runtime.tick(now);
         }
         self.inner.listener.tick(self);
+        if self.inner.connected.get() {
+            self.report_owned();
+        }
         if self.inner.dirty.replace(false) && self.inner.connected.get() {
             let seq = self.inner.seq.get().wrapping_add(1);
             self.inner.seq.set(seq);
@@ -840,6 +947,35 @@ fn register_natives(inner: &Rc<Inner>, lua: &Lua) -> mlua::Result<()> {
         &c, &id
     )
     .map(|e| e.owner)));
+    native!("NetworkHasControlOfEntity", |c, _lua, id, Value| Ok(
+        player_id(&id).is_some_and(|id| c.owned.borrow().contains_key(&id))
+    ));
+    // Moving what this client owns; false for anything else.
+    let edit = |c: Rc<Inner>, id: &Value, change: &dyn Fn(&mut SharedEntity)| -> bool {
+        let Some(id) = player_id(id) else {
+            return false;
+        };
+        let Some(mut state) = c.owned.borrow().get(&id).and_then(|o| o.state) else {
+            return false;
+        };
+        change(&mut state);
+        Client { inner: c }.set_entity_state(id, state)
+    };
+    native!(
+        "SetEntityCoords",
+        |c, _lua, (id, x, y, z), (Value, f32, f32, f32)| Ok(
+            edit(c, &id, &|e| (e.x, e.y, e.z) = (x, y, z))
+        )
+    );
+    native!("SetEntityHeading", |c, _lua, (id, yaw), (Value, f32)| Ok(
+        edit(c, &id, &|e| e.yaw = yaw.rem_euclid(360.0))
+    ));
+    native!(
+        "SetEntityVelocity",
+        |c, _lua, (id, x, y, z), (Value, f32, f32, f32)| Ok(edit(c, &id, &|e| (
+            e.vx, e.vy, e.vz
+        ) = (x, y, z)))
+    );
     native!("GetServerName", |c, _lua, (), ()| Ok(c
         .server_name
         .borrow()

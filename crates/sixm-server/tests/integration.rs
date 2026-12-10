@@ -684,3 +684,70 @@ fn a_vehicle_made_by_a_resource_is_seen_by_client_scripts_and_goes_with_its_reso
         h.shutdown().await;
     });
 }
+
+#[test]
+fn the_owner_of_a_vehicle_drives_it_from_a_client_script_and_everyone_sees_it() {
+    run(async {
+        let h = Harness::boot().await;
+        let garage = h.dir.join("resources/garage");
+        std::fs::create_dir_all(&garage).unwrap();
+        std::fs::write(
+            garage.join("manifest.lua"),
+            "name 'garage'\nserver_script 'server.lua'\nclient_script 'client.lua'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            garage.join("server.lua"),
+            "CreateVehicle(42, 2.0, 0.0, 0.0, 0.0)\n\
+             AddEventHandler('entityOwnerChanged', function(id, from, to)\n\
+               print(('owner of %d: %d -> %d'):format(id, from, to))\n\
+             end)\n",
+        )
+        .unwrap();
+        std::fs::write(
+            garage.join("client.lua"),
+            "RegisterCommand('drive', function()\n\
+               for _, id in ipairs(GetAllVehicles()) do\n\
+                 print(('control %s, moved %s'):format(tostring(NetworkHasControlOfEntity(id)),\n\
+                   tostring(SetEntityCoords(id, 9.0, 0.0, 0.0))))\n\
+               end\n\
+             end, false)\n",
+        )
+        .unwrap();
+        h.app.console_line("refresh");
+        h.app.console_line("start garage");
+
+        let (driver, lines) = h.join("Driver").await;
+        driver.set_coords(1.0, 0.0, 0.0);
+        until("the car to be the driver's", || {
+            (driver.owns(1) && driver.entity(1).is_some()).then_some(())
+        })
+        .await;
+        let log = h.server_log.clone();
+        until("the owner event", || {
+            log.borrow()
+                .iter()
+                .any(|l| l.contains(&format!("owner of 1: 0 -> {}", driver.id())))
+                .then_some(())
+        })
+        .await;
+
+        let (watcher, _) = h.join("Watcher").await;
+        watcher.set_coords(30.0, 0.0, 0.0);
+        driver.execute_command("drive");
+        until("the script's answer", || {
+            lines.contains("control true, moved true")
+        })
+        .await;
+        until("the server to see the move", || {
+            (h.app.server.entity(1).map(|e| e.x) == Some(9.0)).then_some(())
+        })
+        .await;
+        until("the watcher to see it", || {
+            (watcher.entity(1).map(|e| e.x) == Some(9.0)).then_some(())
+        })
+        .await;
+        assert!(!watcher.owns(1));
+        h.shutdown().await;
+    });
+}
