@@ -276,6 +276,13 @@ and it moves only when a script moves it. Who simulates a vehicle, seats and dri
 | `SetEntityOwner(id, player)` | S | Hands it to `player` and keeps it there; `0` gives it back to the server and lets the rules below decide again. `false` for an unknown id or player |
 | `NetworkHasControlOfEntity(id)` | C | Whether this client owns it |
 | `SetEntityCoords(id, x, y, z)`, `SetEntityHeading(id, h)`, `SetEntityVelocity(id, x, y, z)` | C | Moves a vehicle this client owns; the change goes to the server on the next tick. `false` for one it does not own |
+| `GetVehiclePlayerIsIn(player)` | S C | The vehicle a player sits in, or `nil` |
+| `GetPlayerSeat(player)` | S | The seat a player sits in, or `nil` |
+| `GetVehicleOccupants(id)` | S | `{ [seat] = player }`; seat `0` is the driver's |
+| `SetPlayerIntoVehicle(player, id, seat)` | S | Seats a player wherever they are (no reach check). `true`, or `false` and why |
+| `RemovePlayerFromVehicle(player)` | S | Gets a player out. `true` when they were in one |
+| `EnterVehicle(id, seat)` | C | Asks the server for a seat (`0`, the driver's, by default); the answer is the `enteredVehicle` or `seatRefused` event |
+| `LeaveVehicle()` | C | Asks the server to get this player out |
 
 A vehicle belongs to the resource that made it: stopping or restarting the resource removes it, so a restart does
 not leave copies behind.
@@ -291,6 +298,14 @@ refused and counts as a strike.
 |---|:-:|---|
 | `entityOwnerChanged` | S | `id`, `from`, `to`: the old and new owner, `0` for the server |
 | `entityStateRefused` | S | `id`, `player`, `reason` (`"too fast"` or `"jump"`) |
+| `playerEnteredVehicle` | S | `player`, `id`, `seat` |
+| `playerLeftVehicle` | S | `player`, `id`, `seat`: they got out, a script took them out, the vehicle went away or they left |
+| `enteredVehicle` | C | `id`, `seat`: this player sits there now |
+| `leftVehicle` | C | `id`: this player got out of it |
+| `seatRefused` | C | `id`, `seat`, `reason`: `"no such vehicle"`, `"no such seat"`, `"too far"` or `"seat taken"` |
+
+**Seats.** Seats are numbered from 0, the driver's, to 15. A player takes one within `sv_entityReach` (5 m) of the
+vehicle, if nobody sits in it. The driver owns the vehicle while driving.
 
 ```lua
 -- server

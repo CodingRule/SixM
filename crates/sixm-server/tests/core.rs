@@ -2124,3 +2124,115 @@ fn a_script_can_pin_the_owner_and_let_the_rules_decide_again() {
         owns(&near, car).await;
     });
 }
+
+// ------------------------------------------------------------------------ seats
+
+fn ask_seat(client: &Client, vehicle: u16, seat: u8) {
+    client.send(json!({ "t": "seat", "vehicle": vehicle, "seat": seat }));
+}
+
+#[test]
+fn a_seat_is_given_when_near_and_free_and_refused_with_why_otherwise() {
+    run(async {
+        let (server, port) = start(ServerOptions {
+            tick_rate: 100,
+            ..options()
+        })
+        .await;
+        let car = server.create_entity("test", 1, [0.0; 3], 0.0).unwrap();
+        let a = Client::join(port, "A").await;
+        let b = Client::join(port, "B").await;
+        let far = Client::join(port, "Far").await;
+        a.state(1, at(2.0, 0.0, 0.0));
+        b.state(1, at(3.0, 0.0, 0.0));
+        far.state(1, at(40.0, 0.0, 0.0));
+        sleep(ms(30)).await;
+
+        ask_seat(&a, car, 1);
+        let seated = a.next("seated").await;
+        assert_eq!(
+            (seated["vehicle"].as_u64(), seated["seat"].as_u64()),
+            (Some(u64::from(car)), Some(1))
+        );
+        assert_eq!(server.seat_of(a.id), Some((car, 1)));
+        // The others see where A sits.
+        until("A's seat in B's snapshots", || {
+            b.snapshots()
+                .last()
+                .and_then(|(_, players)| players.iter().find(|(id, _)| *id == a.id).copied())
+                .filter(|(_, s)| (s.vehicle, s.seat) == (car, 1))
+        })
+        .await;
+
+        for (who, vehicle, seat, why) in [
+            (&b, car, 1, "seat taken"),
+            (&far, car, 2, "too far"),
+            (&b, 999, 0, "no such vehicle"),
+            (&b, car, 16, "no such seat"),
+        ] {
+            ask_seat(who, vehicle, seat);
+            let refused = who.next("seat_refused").await;
+            assert_eq!(refused["reason"], why);
+        }
+        assert_eq!(server.occupants(car), vec![(1, a.id)]);
+    });
+}
+
+#[test]
+fn the_driver_owns_the_vehicle_and_seats_free_up_when_people_get_out_or_it_goes() {
+    run(async {
+        let (server, port) = start(ServerOptions {
+            tick_rate: 100,
+            ..options()
+        })
+        .await;
+        let car = server.create_entity("test", 1, [0.0; 3], 0.0).unwrap();
+        let near = Client::join(port, "Near").await;
+        let driver = Client::join(port, "Driver").await;
+        near.state(1, at(1.0, 0.0, 0.0));
+        driver.state(1, at(4.0, 0.0, 0.0));
+        owns(&near, car).await;
+
+        // Taking the wheel takes the car, although Near is nearer.
+        ask_seat(&driver, car, 0);
+        driver.next("seated").await;
+        let epoch = owns(&driver, car).await;
+        near.next("disown").await;
+        driver.send_binary(encode_entity_state(car, epoch, &entity_at(0.0, 0.0)));
+        sleep(ms(50)).await;
+        assert_eq!(server.entity(car).unwrap().owner, driver.id);
+
+        // Getting out frees the seat for someone else.
+        ask_seat(&driver, 0, 0);
+        let out = driver.next("seated").await;
+        assert_eq!(out["vehicle"], 0);
+        ask_seat(&near, car, 0);
+        near.next("seated").await;
+        assert_eq!(server.occupants(car), vec![(0, near.id)]);
+
+        // A seat the server gives, then the car going away, gets everyone out.
+        assert_eq!(server.seat_player(driver.id, car, 3), Ok(()));
+        assert_eq!(server.seat_player(driver.id, car, 0), Err("seat taken"));
+        assert!(server.delete_entity(car));
+        assert_eq!(near.next("seated").await["vehicle"], 0);
+        assert_eq!(server.seat_of(near.id), None);
+        assert_eq!(server.seat_of(driver.id), None);
+    });
+}
+
+#[test]
+fn a_player_who_leaves_frees_their_seat() {
+    run(async {
+        let (server, port) = start(options()).await;
+        let car = server.create_entity("test", 1, [0.0; 3], 0.0).unwrap();
+        let gone = Client::join(port, "Gone").await;
+        let next = Client::join(port, "Next").await;
+        assert_eq!(server.seat_player(gone.id, car, 0), Ok(()));
+        drop(gone);
+        until("the seat to free", || {
+            server.occupants(car).is_empty().then_some(())
+        })
+        .await;
+        assert_eq!(server.seat_player(next.id, car, 0), Ok(()));
+    });
+}

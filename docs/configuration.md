@@ -40,6 +40,7 @@ If there is no configuration file, the server logs a warning, uses the defaults 
 | `endpoint_add_tcp` | `endpoint_add_tcp "0.0.0.0:30120"` | `0.0.0.0:30120` | Address and port to listen on. Also accepts a port alone, or `[v6-address]:port` |
 | `sv_tickrate` | `sv_tickrate 20` | `20` | Ticks per second, 1 to 240: how often snapshots are sent and sleeping script threads are woken |
 | `sv_streamdistance` | `sv_streamdistance 500` | `500` | Players further apart than this are not sent to each other. `0` or less means no limit |
+| `sv_entityReach` | `sv_entityReach 4` | `5` | How near, in metres, a player must be to a vehicle to take a seat in it |
 | `sv_maxEntitySpeed` | `sv_maxEntitySpeed 100` | `150` | Fastest a vehicle's owner may report it moving, in metres per second; a faster report is refused and counts as a strike ([vehicles.md](vehicles.md)) |
 | `sv_proxies` | `sv_proxies "127.0.0.1, 10.0.0.5"` | none | Reverse proxies whose `X-Forwarded-For` is believed. The header from any other peer is ignored |
 | `sv_master` | `sv_master "http://list.example.com:30110"` | none | Live master lists the server announces itself to, once a minute. Several are separated by spaces or commas. Without it the server announces nowhere. See [server-list.md](server-list.md) |

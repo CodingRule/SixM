@@ -1,9 +1,9 @@
 # Vehicles and entity ownership
 
 > [!NOTE]
-> This is a design note for [#24](https://github.com/CodingRule/SixM/issues/24). **Steps 1 and 2 are implemented**:
-> server scripts make vehicles, snapshots carry them to the players near them, and one player at a time owns and
-> moves each (protocol 4, [scripting.md](scripting.md#vehicles)). Seats and the embedding interface are not.
+> This is a design note for [#24](https://github.com/CodingRule/SixM/issues/24). **Steps 1 to 3 are implemented**:
+> server scripts make vehicles, snapshots carry them to the players near them, one player at a time owns and moves
+> each, and players take seats (protocol 5, [scripting.md](scripting.md#vehicles)). The embedding interface is not.
 
 SixM synchronises one thing today: each player's own state, sent by that player. A world also has vehicles, and
 later objects and non-player characters. Each of these needs:
@@ -83,12 +83,16 @@ candidate. A player who never reports cannot freeze a car for everyone.
 
 ## A player in a vehicle
 
-The player's `STATE` gains two fields:
+A player in a vehicle has two more fields:
 
 | Field | Size | Meaning |
 |---|---:|---|
 | `vehicle` | 2 bytes | Entity id of the vehicle the player is in, `0` for none |
 | `seat` | 1 byte | Seat index: `0` is the driver's seat, then the others in the vehicle's own order |
+
+As built, they are not in `STATE`. A client asks for a seat with a control message (`seat`), the server answers
+`seated` or `seat_refused`, and snapshots carry each player's `vehicle` and `seat` as the server gave them. The
+server, not a field a client fills in, decides who sits where.
 
 - The `IN_VEHICLE` flag stays as it is, and is set whenever `vehicle` is not `0`.
 - The player's own `x`, `y`, `z` are still sent, and are where the player is. They are not made relative to the
@@ -191,7 +195,8 @@ Each is its own issue and pull request, testable with the headless client:
    snapshot; the headless client lists them. Nothing moves. **Done.**
 2. **Ownership.** `ENTITY_STATE`, epochs, `own` and `disown`, and the handover rules, with bots taking cars and
    leaving. The speed and jump checks. **Done.**
-3. **Seats.** `vehicle` and `seat` in `STATE`, seat claims, the occupant functions and events.
+3. **Seats.** `vehicle` and `seat` in `STATE`, seat claims, the occupant functions and events. **Done**, with the
+   seat in control messages rather than in `STATE` (see above).
 4. **Embedding.** The C interface additions and their callbacks.
 
 ## Questions still open

@@ -1,6 +1,6 @@
 # Wire protocol
 
-This document describes protocol version **4**, as implemented in
+This document describes protocol version **5**, as implemented in
 [`crates/sixm-protocol/src/lib.rs`](../crates/sixm-protocol/src/lib.rs). That file is the source of truth; if the two
 disagree, the code wins and this page has a bug. The server-side rules (timeouts, rate limits, close codes) are in
 [`crates/sixm-server/src/core.rs`](../crates/sixm-server/src/core.rs).
@@ -41,7 +41,7 @@ JSON, is not an object, has no string `t`, has an unknown `t`, or exceeds `MAX_J
 message.
 
 ```json
-{ "t": "hello", "proto": 4, "name": "Alice", "build": "..." }
+{ "t": "hello", "proto": 5, "name": "Alice", "build": "..." }
 ```
 
 ### Client → server
@@ -51,6 +51,7 @@ message.
 | `hello` | `proto`, `name`, `build` (optional), `token` (optional) | First message. Announces the protocol version and player name |
 | `event` | `name`, `args` (array, optional) | Trigger a net event on the server |
 | `ping` | `ts` (number) | Latency probe. The server echoes `ts` back |
+| `seat` | `vehicle`, `seat` | Sit in `seat` of shared entity `vehicle` (`0` is the driver's), or get out with `vehicle` `0`. Shares the event budget |
 
 The server reads at most 64 characters of `build` and 4096 of `token`. `token` is carried through the handshake but
 nothing uses it yet.
@@ -68,6 +69,8 @@ nothing uses it yet.
 | `event` | `name`, `args`, `src` | Trigger a net event on the client. `src` is `0`, meaning the server |
 | `own` | `id`, `epoch` | The client now simulates shared entity `id`. It starts from that entity's state in the next snapshot and reports it in `ENTITY_STATE` frames carrying `epoch` |
 | `disown` | `id` | The client no longer simulates shared entity `id` |
+| `seated` | `vehicle`, `seat` | Where this player sits now; `vehicle` `0` means nowhere. Sent after a granted `seat`, when a script seats or unseats the player, and when their vehicle goes away |
+| `seat_refused` | `vehicle`, `seat`, `reason` | A `seat` request was refused: `"no such vehicle"`, `"no such seat"` (seats are 0 to 15), `"too far"` (further than `sv_entityReach`) or `"seat taken"` |
 
 Fields of `welcome`:
 
@@ -91,7 +94,7 @@ refuses a `hello` whose name is empty after sanitising.
 
 1. The client opens the WebSocket and sends `hello` as its first frame. A connection that has not sent it within
    5 seconds is rejected.
-2. The server answers `reject` when the first frame is not a `hello`, `proto` is not `4`, the name is empty after
+2. The server answers `reject` when the first frame is not a `hello`, `proto` is not `5`, the name is empty after
    sanitising, the server is full, or a resource refuses the player in its `playerConnecting` handler. A resource
    may also defer the decision; an unanswered deferral is rejected after 10 seconds.
 3. Otherwise the server answers `welcome`, sends `join` to the other players, and starts including the new player in
@@ -216,12 +219,15 @@ previous snapshot sent to the same client:
 | 12 | float32 × 3 | `vx`, `vy`, `vz` | bit 2 (`0x04`) |
 | 8 | uint64 | `model` | bit 3 (`0x08`) |
 | 2 | uint16 | `flags` | bit 4 (`0x10`) |
+| 3 | uint16, uint8 | `vehicle`, `seat`: the vehicle the player sits in (`0`: none) and the seat in it | bit 5 (`0x20`) |
 
 The fields that are present follow the mask in this order. A field that is left out keeps the value the client got
-for that entity in the previous snapshot. So an entity that has not changed is 3 bytes, and a full entry is 41.
+for that entity in the previous snapshot. So an entity that has not changed is 3 bytes, and a full entry is 44.
 
-- An entity that was not in the previous snapshot sent to this client has every bit set (`0x1F`): the client has
+- An entity that was not in the previous snapshot sent to this client has every bit set (`0x3F`): the client has
   nothing to start from.
+- `vehicle` and `seat` are the server's: they come from the seats it gave (`seat` below), never from a `STATE`
+  frame.
 - The baseline is the previous snapshot **sent**: the server does not skip one without keeping its baseline, and a
   WebSocket delivers frames in order, so the client always holds the state the server wrote against. A client
   decodes each snapshot against the full states it decoded from the one before.
@@ -264,14 +270,14 @@ A snapshot holds only the entities relevant to the receiving client:
 ### Worked example
 
 The first snapshot with player 3 in it, and no shared entity in range, carries every field of the player, then an
-empty entities part: 7 + 41 + 2 = 50 bytes:
+empty entities part: 7 + 44 + 2 = 53 bytes:
 
 ```
 02              type = SNAPSHOT
 2A 00 00 00     tick = 42
 01 00           count = 1
 03 00           id = 3
-1F              mask = every field
+3F              mask = every field
 00 00 C8 42     x = 100.0
 00 00 48 43     y = 200.0
 00 00 F0 41     z = 30.0
@@ -281,6 +287,7 @@ empty entities part: 7 + 41 + 2 = 50 bytes:
 00 00 00 00     vz = 0
 00 00 00 00 00 00 00 00     model = 0
 10 00           flags = SPRINTING
+00 00 00        vehicle = 0, seat = 0
 00 00           entities: count = 0
 ```
 

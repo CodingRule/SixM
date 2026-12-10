@@ -113,6 +113,9 @@ pub struct ServerOptions {
     /// How long a new owner may take to report an entity before the server
     /// takes it back.
     pub owner_timeout_ms: u64,
+    /// How near (m) a player must be to a vehicle to take a seat in it
+    /// (`sv_entityReach`).
+    pub entity_reach: f32,
 }
 
 impl Default for ServerOptions {
@@ -142,6 +145,7 @@ impl Default for ServerOptions {
             max_pending_connections: None,
             max_entity_speed: 150.0,
             owner_timeout_ms: 2000,
+            entity_reach: 5.0,
         }
     }
 }
@@ -202,6 +206,11 @@ pub trait ServerHandler {
     /// A report of shared entity `id` from its owner was refused, with why
     /// (`"too fast"`, `"jump"`); it also counted as a strike.
     fn entity_state_refused(&self, _id: u16, _player: u16, _reason: &str) {}
+    /// A player sat in `seat` of shared entity `vehicle`.
+    fn player_entered_vehicle(&self, _player: u16, _vehicle: u16, _seat: u8) {}
+    /// A player got out of `seat` of `vehicle`: they asked, a script moved
+    /// them, the vehicle went away, or they left the server.
+    fn player_left_vehicle(&self, _player: u16, _vehicle: u16, _seat: u8) {}
     /// A client triggered a net event.
     fn net_event(&self, _player: u16, _name: &str, _args: Vec<Value>) {}
     /// Runs once per tick, before the snapshots of that tick are sent.
@@ -466,6 +475,17 @@ impl Server {
         let Some(e) = self.inner.state.borrow_mut().entities.remove(&id) else {
             return false;
         };
+        let seated: Vec<u16> = {
+            let st = self.inner.state.borrow();
+            st.players
+                .values()
+                .filter(|p| p.seat.is_some_and(|(v, _)| v == id))
+                .map(|p| p.id)
+                .collect()
+        };
+        for player in seated {
+            self.inner.leave_vehicle(player);
+        }
         if e.state.owner != 0 {
             self.inner
                 .send_player(e.state.owner, text_frame(&Msg::Disown { id }));
@@ -484,6 +504,44 @@ impl Server {
                 .collect()
         };
         ids.into_iter().filter(|id| self.delete_entity(*id)).count()
+    }
+
+    /// Seats `player` in `seat` of `vehicle` wherever they are (a script's
+    /// choice, so no reach check), getting them out of any other first. The
+    /// driver's seat (`0`) makes them its owner. The error says why not:
+    /// `"no such vehicle"`, `"no such player"`, `"no such seat"`, `"seat taken"`.
+    pub fn seat_player(&self, player: u16, vehicle: u16, seat: u8) -> Result<(), &'static str> {
+        self.inner.take_seat(player, vehicle, seat, false)
+    }
+
+    /// Gets `player` out of their vehicle. Gives whether they were in one.
+    pub fn unseat_player(&self, player: u16) -> bool {
+        self.inner.leave_vehicle(player)
+    }
+
+    /// The vehicle and seat of `player`, if they sit in one.
+    pub fn seat_of(&self, player: u16) -> Option<(u16, u8)> {
+        self.inner
+            .state
+            .borrow()
+            .players
+            .get(&player)
+            .and_then(|p| p.seat)
+    }
+
+    /// Who sits in `vehicle`, as `(seat, player)` by seat.
+    pub fn occupants(&self, vehicle: u16) -> Vec<(u8, u16)> {
+        let st = self.inner.state.borrow();
+        let mut list: Vec<(u8, u16)> = st
+            .players
+            .values()
+            .filter_map(|p| match p.seat {
+                Some((v, seat)) if v == vehicle => Some((seat, p.id)),
+                _ => None,
+            })
+            .collect();
+        list.sort_unstable();
+        list
     }
 
     /// Hands a shared entity to `player` (`0`: the server) and keeps it there:
@@ -581,6 +639,7 @@ struct Limits {
     max_pending: usize,
     max_entity_speed: f32,
     owner_timeout: Duration,
+    entity_reach: f32,
 }
 
 impl Limits {
@@ -607,6 +666,11 @@ impl Limits {
                 150.0
             },
             owner_timeout: ms(o.owner_timeout_ms, 2000),
+            entity_reach: if o.entity_reach.is_finite() && o.entity_reach > 0.0 {
+                o.entity_reach
+            } else {
+                5.0
+            },
             max_strikes: if o.max_strikes > 0 { o.max_strikes } else { 5 },
             strike_decay: ms(o.strike_decay_ms, 10_000),
             event_rate: positive(o.event_rate, 50.0),
@@ -750,6 +814,8 @@ struct Player {
     /// Sequence number of the last accepted STATE frame; meaningless before the first.
     last_seq: u32,
     strikes: u32,
+    /// The vehicle and seat the server gave this player.
+    seat: Option<(u16, u8)>,
     last_strike_at: Instant,
     last_seen: Instant,
     ping_sent_at: Option<Instant>,
@@ -860,6 +926,8 @@ const PASSED_OVER_FOR: Duration = Duration::from_secs(10);
 
 /// Most shared entities one server holds.
 pub const MAX_ENTITIES: usize = 4096;
+/// Seats a vehicle may have, numbered from 0 (the driver's).
+pub const MAX_SEATS: u8 = 16;
 
 #[derive(Clone, Copy)]
 enum Lifecycle {
@@ -1065,6 +1133,11 @@ impl Inner {
             None,
         );
         let info = player.info();
+        if let Some((vehicle, seat)) = player.seat {
+            self.call_handler("player_left_vehicle", |h| {
+                h.player_left_vehicle(id, vehicle, seat)
+            });
+        }
         // What they simulated goes back to the server; the rules hand it on.
         let released: Vec<Handover> = {
             let mut st = self.state.borrow_mut();
@@ -1149,6 +1222,14 @@ impl Inner {
                 .map(|p| (p.id, p.state))
                 .collect();
             let timeout = self.limits.owner_timeout;
+            let drivers: BTreeMap<u16, u16> = st
+                .players
+                .values()
+                .filter_map(|p| match p.seat {
+                    Some((vehicle, 0)) => Some((vehicle, p.id)),
+                    _ => None,
+                })
+                .collect();
             let mut out = Vec::new();
             for (id, e) in st.entities.iter_mut() {
                 let distance = |s: &EntityState| {
@@ -1170,10 +1251,18 @@ impl Inner {
                     out.push(Inner::change_owner(*id, e, 0));
                     continue;
                 }
+                let skip = e.passed_over.map(|(p, _)| p);
+                // Whoever drives it simulates it.
+                if let Some(&driver) = drivers.get(id).filter(|d| Some(**d) != skip) {
+                    if owner != driver {
+                        e.pinned = false;
+                        out.push(Inner::change_owner(*id, e, driver));
+                    }
+                    continue;
+                }
                 if e.pinned {
                     continue;
                 }
-                let skip = e.passed_over.map(|(p, _)| p);
                 let nearest = placed
                     .iter()
                     .filter(|(pid, _)| Some(*pid) != skip)
@@ -1201,6 +1290,103 @@ impl Inner {
             out
         };
         self.announce(handovers);
+    }
+
+    /// Seats `player` in `seat` of `vehicle`, getting them out of any other
+    /// first. With `check_reach`, they must be within `sv_entityReach` of it.
+    /// The driver's seat makes them the vehicle's owner.
+    fn take_seat(
+        &self,
+        player: u16,
+        vehicle: u16,
+        seat: u8,
+        check_reach: bool,
+    ) -> Result<(), &'static str> {
+        if seat >= MAX_SEATS {
+            return Err("no such seat");
+        }
+        {
+            let st = self.state.borrow();
+            let Some(e) = st.entities.get(&vehicle) else {
+                return Err("no such vehicle");
+            };
+            let Some(p) = st.players.get(&player) else {
+                return Err("no such player");
+            };
+            if p.seat == Some((vehicle, seat)) {
+                return Ok(());
+            }
+            if check_reach {
+                let (dx, dy, dz) = (
+                    f64::from(p.state.x) - f64::from(e.state.x),
+                    f64::from(p.state.y) - f64::from(e.state.y),
+                    f64::from(p.state.z) - f64::from(e.state.z),
+                );
+                let reach = f64::from(self.limits.entity_reach);
+                if !p.has_state || dx * dx + dy * dy + dz * dz > reach * reach {
+                    return Err("too far");
+                }
+            }
+            if st.players.values().any(|o| o.seat == Some((vehicle, seat))) {
+                return Err("seat taken");
+            }
+        }
+        self.leave_vehicle(player);
+        {
+            let mut st = self.state.borrow_mut();
+            if let Some(p) = st.players.get_mut(&player) {
+                p.seat = Some((vehicle, seat));
+                p.state.vehicle = vehicle;
+                p.state.seat = seat;
+            }
+        }
+        self.send_player(player, text_frame(&Msg::Seated { vehicle, seat }));
+        self.call_handler("player_entered_vehicle", |h| {
+            h.player_entered_vehicle(player, vehicle, seat)
+        });
+        if seat == 0 {
+            let handover = {
+                let mut st = self.state.borrow_mut();
+                st.entities
+                    .get_mut(&vehicle)
+                    .filter(|e| e.state.owner != player)
+                    .map(|e| {
+                        e.pinned = false;
+                        Inner::change_owner(vehicle, e, player)
+                    })
+            };
+            self.announce(handover.into_iter().collect());
+        }
+        Ok(())
+    }
+
+    /// Gets `player` out of their vehicle, if they are in one. Gives whether
+    /// they were.
+    fn leave_vehicle(&self, player: u16) -> bool {
+        let left = {
+            let mut st = self.state.borrow_mut();
+            let Some(p) = st.players.get_mut(&player) else {
+                return false;
+            };
+            let left = p.seat.take();
+            p.state.vehicle = 0;
+            p.state.seat = 0;
+            left
+        };
+        let Some((vehicle, seat)) = left else {
+            return false;
+        };
+        self.send_player(
+            player,
+            text_frame(&Msg::Seated {
+                vehicle: 0,
+                seat: 0,
+            }),
+        );
+        self.call_handler("player_left_vehicle", |h| {
+            h.player_left_vehicle(player, vehicle, seat)
+        });
+        true
     }
 
     /// A report of a shared entity from a player. Dropped without a word when
@@ -1514,6 +1700,7 @@ impl Inner {
                     has_state: false,
                     last_seq: 0,
                     strikes: 0,
+                    seat: None,
                     last_strike_at: now,
                     last_seen: now,
                     ping_sent_at: None,
@@ -1611,6 +1798,32 @@ impl Inner {
                 };
                 self.call_handler("net_event", |h| h.net_event(id, &name, args));
             }
+            "seat" => {
+                // Shares the event budget: asking for seats is no cheaper than events.
+                if !self.take_event_token(id) {
+                    self.kick(id, "event rate limit");
+                    return;
+                }
+                let number = |key: &str| msg.get(key).and_then(Value::as_u64);
+                let (Some(vehicle), Some(seat)) = (number("vehicle"), number("seat")) else {
+                    return self.strike(id, "bad seat request");
+                };
+                let (Ok(vehicle), Ok(seat)) = (u16::try_from(vehicle), u8::try_from(seat)) else {
+                    return self.strike(id, "bad seat request");
+                };
+                if vehicle == 0 {
+                    self.leave_vehicle(id);
+                } else if let Err(reason) = self.take_seat(id, vehicle, seat, true) {
+                    self.send_player(
+                        id,
+                        text_frame(&Msg::SeatRefused {
+                            vehicle,
+                            seat,
+                            reason: reason.to_string(),
+                        }),
+                    );
+                }
+            }
             "ping" => {
                 let Some(Value::Number(ts)) = msg.get("ts") else {
                     return self.strike(id, "bad ping");
@@ -1646,7 +1859,12 @@ impl Inner {
                     return; // duplicate or stale
                 }
                 p.last_seq = seq;
-                p.state = state;
+                let (vehicle, seat) = p.seat.unwrap_or((0, 0));
+                p.state = EntityState {
+                    vehicle,
+                    seat,
+                    ..state
+                };
                 p.has_state = true;
                 return;
             }

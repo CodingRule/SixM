@@ -371,3 +371,11 @@ fn apply_config_reads_the_vehicle_speed_cap_and_refuses_a_bad_one() {
         );
     }
 }
+
+#[test]
+fn apply_config_reads_the_seat_reach() {
+    assert_eq!(settings_of("sv_entityReach 3.5\n").entity_reach, Some(3.5));
+    let bad = apply_config(&parse_config("sv_entityReach -1\n").commands);
+    assert_eq!(bad.settings.entity_reach, None);
+    assert!(bad.errors[0].message.contains("sv_entityReach"));
+}

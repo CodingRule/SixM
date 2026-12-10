@@ -13,7 +13,8 @@ pub mod command;
 /// 3: snapshot entries carry only the fields that changed since the previous
 /// snapshot sent to the same client ([`encode_snapshot`]).
 /// 4: snapshots carry shared entities (vehicles) after the players.
-pub const PROTOCOL_VERSION: u32 = 4;
+/// 5: player entries carry the vehicle and seat the server gave them.
+pub const PROTOCOL_VERSION: u32 = 5;
 pub const DEFAULT_PORT: u16 = 30120;
 
 pub const MAX_NAME_LENGTH: usize = 32;
@@ -73,8 +74,10 @@ pub mod fields {
     pub const MODEL: u8 = 1 << 3;
     /// `flags`: 2 bytes.
     pub const FLAGS: u8 = 1 << 4;
+    /// `vehicle` and `seat`: 3 bytes.
+    pub const SEAT: u8 = 1 << 5;
     /// Every field: an entity the client has no state for yet.
-    pub const ALL: u8 = POSITION | HEADING | VELOCITY | MODEL | FLAGS;
+    pub const ALL: u8 = POSITION | HEADING | VELOCITY | MODEL | FLAGS | SEAT;
 }
 
 /// Which fields a shared entity's snapshot entry carries, as [`fields`] does
@@ -185,6 +188,11 @@ pub struct EntityState {
     pub model: u64,
     /// [`flags`] bitmask.
     pub flags: u16,
+    /// The shared entity (vehicle) the player sits in, `0` for none. Set by
+    /// the server from the seats it gave, never read from a `STATE` frame.
+    pub vehicle: u16,
+    /// The seat in that vehicle: `0` is the driver's.
+    pub seat: u8,
 }
 
 impl EntityState {
@@ -231,6 +239,8 @@ impl EntityState {
             vz: f(24),
             model: u64::from_le_bytes([b[28], b[29], b[30], b[31], b[32], b[33], b[34], b[35]]),
             flags: u16::from_le_bytes([b[36], b[37]]),
+            vehicle: 0,
+            seat: 0,
         }
     }
 }
@@ -276,6 +286,9 @@ fn changed(before: &EntityState, now: &EntityState) -> u8 {
     }
     if before.flags != now.flags {
         mask |= fields::FLAGS;
+    }
+    if (before.vehicle, before.seat) != (now.vehicle, now.seat) {
+        mask |= fields::SEAT;
     }
     mask
 }
@@ -358,6 +371,10 @@ where
         }
         if mask & fields::FLAGS != 0 {
             out.extend_from_slice(&s.flags.to_le_bytes());
+        }
+        if mask & fields::SEAT != 0 {
+            out.extend_from_slice(&s.vehicle.to_le_bytes());
+            out.push(s.seat);
         }
         count += 1;
     }
@@ -526,6 +543,10 @@ pub fn decode_snapshot(buf: &[u8], baseline: &Baseline) -> Option<Snapshot> {
         if mask & fields::FLAGS != 0 {
             s.flags = r.u16()?;
         }
+        if mask & fields::SEAT != 0 {
+            s.vehicle = r.u16()?;
+            s.seat = r.take(1)?[0];
+        }
         if !s.is_sane() {
             return None;
         }
@@ -664,6 +685,25 @@ pub enum Msg {
     Disown {
         id: u16,
     },
+    /// client -> server: sit in `seat` of shared entity `vehicle`, or, with
+    /// `vehicle` 0, get out of the one this player is in.
+    Seat {
+        vehicle: u16,
+        seat: u8,
+    },
+    /// server -> client: where this player sits now (`vehicle` 0: nowhere),
+    /// after a `seat` request, or a script, or the vehicle going away.
+    Seated {
+        vehicle: u16,
+        seat: u8,
+    },
+    /// server -> client: a `seat` request that was refused, with why.
+    #[serde(rename = "seat_refused")]
+    SeatRefused {
+        vehicle: u16,
+        seat: u8,
+        reason: String,
+    },
 }
 
 impl Msg {
@@ -727,6 +767,7 @@ mod tests {
             vz: -1.0,
             model: 0xA10B_B1F7_EDA7_D841,
             flags: flags::AIMING | flags::SPRINTING,
+            ..EntityState::default()
         }
     }
 
@@ -800,9 +841,9 @@ mod tests {
         };
         let none = Baseline::default();
         let buf = encode_snapshot(42, [(1u16, &a), (65535u16, &b)], [], &none);
-        // Header, per player an id, a mask and the 38 bytes of a full state,
-        // then an empty entities part.
-        assert_eq!(buf.len(), 7 + 2 * (2 + 1 + 38) + 2);
+        // Header, per player an id, a mask, the 38 bytes of a full state and
+        // the 3 of its seat, then an empty entities part.
+        assert_eq!(buf.len(), 7 + 2 * (2 + 1 + 38 + 3) + 2);
         assert_eq!(buf[9], fields::ALL);
         assert_eq!(
             decode_snapshot(&buf, &none),
@@ -865,6 +906,14 @@ mod tests {
                 },
                 fields::POSITION | fields::FLAGS,
             ),
+            (
+                EntityState {
+                    vehicle: 7,
+                    seat: 2,
+                    ..still
+                },
+                fields::SEAT,
+            ),
         ] {
             let buf = players(&baseline, &[(1, change)]);
             assert_eq!(buf[9], mask);
@@ -898,7 +947,7 @@ mod tests {
         let none = Baseline::default();
         let first = encode_snapshot(5, [(1, &player)], [(700, &car())], &none);
         // An entity entry in full: id, mask, 4 x 12 bytes of floats, model, owner, flags.
-        assert_eq!(first.len(), 7 + (3 + 38) + 2 + (3 + 48 + 8 + 2 + 2));
+        assert_eq!(first.len(), 7 + (3 + 38 + 3) + 2 + (3 + 48 + 8 + 2 + 2));
         let decoded = decode_snapshot(&first, &none).unwrap();
         assert_eq!(decoded, snap(5, vec![(1, player)], vec![(700, car())]));
 
@@ -961,7 +1010,7 @@ mod tests {
         assert!(decode_snapshot(&entity_delta, &none).is_none());
         // Unknown field bits, for a player and for an entity.
         let mut bad = delta.clone();
-        bad[9] = 0x20;
+        bad[9] = 0x40;
         assert!(decode_snapshot(&bad, &baseline).is_none());
         let mut bad = entity_delta.clone();
         bad[11] = 0x80;
@@ -996,7 +1045,7 @@ mod tests {
         };
         assert_eq!(
             hello.encode(),
-            r#"{"t":"hello","proto":4,"name":"Alice","build":"x"}"#
+            r#"{"t":"hello","proto":5,"name":"Alice","build":"x"}"#
         );
         let welcome = Msg::Welcome {
             id: 2,

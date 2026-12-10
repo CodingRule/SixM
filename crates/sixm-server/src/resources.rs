@@ -706,6 +706,28 @@ impl ServerHandler for Hooks {
         }
     }
 
+    fn player_entered_vehicle(&self, player: u16, vehicle: u16, seat: u8) {
+        if let Some(inner) = self.inner.upgrade() {
+            inner.trigger_event(
+                "playerEnteredVehicle",
+                &[Json::from(player), Json::from(vehicle), Json::from(seat)],
+                0,
+                false,
+            );
+        }
+    }
+
+    fn player_left_vehicle(&self, player: u16, vehicle: u16, seat: u8) {
+        if let Some(inner) = self.inner.upgrade() {
+            inner.trigger_event(
+                "playerLeftVehicle",
+                &[Json::from(player), Json::from(vehicle), Json::from(seat)],
+                0,
+                false,
+            );
+        }
+    }
+
     fn net_event(&self, player: u16, name: &str, args: Vec<Json>) {
         let Some(inner) = self.inner.upgrade() else {
             return;
@@ -858,6 +880,40 @@ fn register_entities(inner: &Rc<Inner>, lua: &Lua, resource: &str) -> mlua::Resu
             entity_id(&id).is_some_and(|id| m.server.set_entity_coords(id, [x, y, z]))
         )
     );
+    native!("GetVehiclePlayerIsIn", |m, _lua, player, Value| Ok(
+        u16::try_from(player_id(&player))
+            .ok()
+            .and_then(|p| m.server.seat_of(p))
+            .map(|(vehicle, _)| vehicle)
+    ));
+    native!("GetPlayerSeat", |m, _lua, player, Value| Ok(u16::try_from(
+        player_id(&player)
+    )
+    .ok()
+    .and_then(|p| m.server.seat_of(p))
+    .map(|(_, seat)| seat)));
+    native!("GetVehicleOccupants", |m, lua, id, Value| {
+        let t = lua.create_table()?;
+        for (seat, player) in entity_id(&id)
+            .map(|v| m.server.occupants(v))
+            .unwrap_or_default()
+        {
+            t.set(seat, player)?;
+        }
+        Ok(t)
+    });
+    native!("SetPlayerIntoVehicle", |m, _lua, (player, id, seat), (Value, Value, Option<u8>)| {
+        let (Ok(player), Some(id)) = (u16::try_from(player_id(&player)), entity_id(&id)) else {
+            return Ok((false, Some("no such player or vehicle".to_string())));
+        };
+        Ok(match m.server.seat_player(player, id, seat.unwrap_or(0)) {
+            Ok(()) => (true, None),
+            Err(why) => (false, Some(why.to_string())),
+        })
+    });
+    native!("RemovePlayerFromVehicle", |m, _lua, player, Value| Ok(
+        u16::try_from(player_id(&player)).is_ok_and(|p| m.server.unseat_player(p))
+    ));
     native!("SetEntityOwner", |m, _lua, (id, player), (Value, Value)| {
         let player = u16::try_from(player_id(&player)).unwrap_or(u16::MAX);
         Ok(entity_id(&id).is_some_and(|id| m.server.set_entity_owner(id, player)))

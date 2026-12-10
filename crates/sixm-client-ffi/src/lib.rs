@@ -515,6 +515,8 @@ pub unsafe extern "C" fn sixm_client_set_state(
         vz: state.vz,
         model: state.model,
         flags: state.flags as u16,
+        // The seat is the server's to give: see sixm_client_enter_vehicle.
+        ..EntityState::default()
     };
     if !state.is_sane() {
         return SIXM_E_INVALID_ARG;

@@ -47,6 +47,8 @@ pub struct Settings {
     pub stream_distance: Option<f32>,
     /// Fastest a shared entity may move, m/s (`sv_maxEntitySpeed`).
     pub max_entity_speed: Option<f32>,
+    /// How near a player must be to a vehicle to take a seat (`sv_entityReach`).
+    pub entity_reach: Option<f32>,
     /// Proxies whose `X-Forwarded-For` is believed, by address.
     pub trusted_proxies: Option<Vec<std::net::IpAddr>>,
     pub tags: Option<Vec<String>>,
@@ -299,6 +301,15 @@ fn apply_setting(settings: &mut Settings, key: &str, value: &str) -> Option<Resu
                 "sv_maxEntitySpeed must be a number above 0 (got \"{value}\")"
             )),
         },
+        "sv_entityreach" => match value.trim().parse::<f32>().ok().filter(|n| n.is_finite() && *n > 0.0) {
+            Some(n) => {
+                settings.entity_reach = Some(n);
+                Ok(())
+            }
+            None => Err(format!(
+                "sv_entityReach must be a number above 0 (got \"{value}\")"
+            )),
+        },
         "sv_proxies" => {
             let mut proxies = Vec::new();
             for part in value.split([',', ' ']).filter(|p| !p.trim().is_empty()) {
@@ -411,6 +422,7 @@ fn is_setting_convar(key: &str) -> bool {
             | "sv_tickrate"
             | "sv_streamdistance"
             | "sv_maxentityspeed"
+            | "sv_entityreach"
             | "sv_proxies"
             | "sv_master"
             | "sv_listing_address"

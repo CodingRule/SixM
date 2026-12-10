@@ -79,6 +79,11 @@ pub trait ClientListener {
     fn entity_owned(&self, _id: u16) {}
     /// This client no longer owns shared entity `id`.
     fn entity_disowned(&self, _id: u16) {}
+    /// The server put this player in `seat` of `vehicle`, or out of any
+    /// vehicle (`vehicle` 0).
+    fn seated(&self, _vehicle: u16, _seat: u8) {}
+    /// A request for a seat was refused, with why.
+    fn seat_refused(&self, _vehicle: u16, _seat: u8, _reason: &str) {}
 }
 
 /// A shared entity this client owns.
@@ -124,6 +129,8 @@ struct Inner {
     entities: RefCell<BTreeMap<u16, SharedEntity>>,
     /// The shared entities this client owns, by entity id.
     owned: RefCell<BTreeMap<u16, Owned>>,
+    /// The vehicle and seat the server gave this player; vehicle 0: none.
+    seat: Cell<(u16, u8)>,
     state: Cell<EntityState>,
     dirty: Cell<bool>,
     seq: Cell<u32>,
@@ -223,6 +230,7 @@ impl Client {
             baseline: RefCell::new(Baseline::default()),
             entities: RefCell::new(BTreeMap::new()),
             owned: RefCell::new(BTreeMap::new()),
+            seat: Cell::new((0, 0)),
             state: Cell::new(EntityState::default()),
             dirty: Cell::new(true),
             seq: Cell::new(0),
@@ -352,6 +360,30 @@ impl Client {
     /// One shared entity in streaming range.
     pub fn entity(&self, id: u16) -> Option<SharedEntity> {
         self.inner.entities.borrow().get(&id).copied()
+    }
+
+    /// Asks the server for `seat` of `vehicle` (0 is the driver's). The answer
+    /// comes as [`ClientListener::seated`] or [`ClientListener::seat_refused`].
+    pub fn enter_vehicle(&self, vehicle: u16, seat: u8) {
+        if vehicle != 0 {
+            let msg = Msg::Seat { vehicle, seat };
+            let _ = self.inner.outgoing.send(Message::text(msg.encode()));
+        }
+    }
+
+    /// Asks the server to get this player out of their vehicle.
+    pub fn leave_vehicle(&self) {
+        let msg = Msg::Seat {
+            vehicle: 0,
+            seat: 0,
+        };
+        let _ = self.inner.outgoing.send(Message::text(msg.encode()));
+    }
+
+    /// The vehicle and seat the server gave this player, if any.
+    pub fn seat(&self) -> Option<(u16, u8)> {
+        let (vehicle, seat) = self.inner.seat.get();
+        (vehicle != 0).then_some((vehicle, seat))
     }
 
     /// Whether this client owns (simulates) shared entity `id`.
@@ -602,6 +634,26 @@ impl Client {
                     },
                 );
                 inner.listener.entity_owned(id);
+            }
+            Msg::Seated { vehicle, seat } => {
+                let (before, _) = inner.seat.replace((vehicle, seat));
+                inner.listener.seated(vehicle, seat);
+                if before != 0 && before != vehicle {
+                    self.trigger_event("leftVehicle", &[Json::from(before)], 0, false);
+                }
+                if vehicle != 0 {
+                    let args = [Json::from(vehicle), Json::from(seat)];
+                    self.trigger_event("enteredVehicle", &args, 0, false);
+                }
+            }
+            Msg::SeatRefused {
+                vehicle,
+                seat,
+                reason,
+            } => {
+                inner.listener.seat_refused(vehicle, seat, &reason);
+                let args = [Json::from(vehicle), Json::from(seat), Json::from(reason)];
+                self.trigger_event("seatRefused", &args, 0, false);
             }
             Msg::Disown { id } => {
                 let was_owned = inner.owned.borrow_mut().remove(&id).is_some();
@@ -947,6 +999,27 @@ fn register_natives(inner: &Rc<Inner>, lua: &Lua) -> mlua::Result<()> {
         &c, &id
     )
     .map(|e| e.owner)));
+    native!("EnterVehicle", |c, _lua, (id, seat), (Value, Option<u8>)| {
+        if let Some(id) = player_id(&id) {
+            Client { inner: c }.enter_vehicle(id, seat.unwrap_or(0));
+        }
+        Ok(())
+    });
+    native!("LeaveVehicle", |c, _lua, (), ()| {
+        Client { inner: c }.leave_vehicle();
+        Ok(())
+    });
+    // The vehicle a player sits in: this one's from the server's answer,
+    // the others' from the snapshots.
+    native!("GetVehiclePlayerIsIn", |c, _lua, id, Value| {
+        let id = player_id(&id);
+        let vehicle = if id == Some(c.id.get()) {
+            c.seat.get().0
+        } else {
+            c.state_of(id).map_or(0, |s| s.vehicle)
+        };
+        Ok((vehicle != 0).then_some(vehicle))
+    });
     native!("NetworkHasControlOfEntity", |c, _lua, id, Value| Ok(
         player_id(&id).is_some_and(|id| c.owned.borrow().contains_key(&id))
     ));
