@@ -170,6 +170,9 @@ Type these in the server console:
 | `help` | List the console commands |
 | `status` | Player count, tick and running resources, then each player's id, name, ping and address |
 | `kick <id> [reason]` | Remove a player |
+| `ban <id or identifier> [reason]` | Ban a player (every identifier they have) or one identifier such as `ip:203.0.113.7`, and remove whoever playing has it |
+| `unban <identifier>` | Lift a ban |
+| `banlist` | List the bans |
 | `resources` | List resources and whether they are started |
 | `start <resource>`, `stop <resource>` | Start or stop a resource |
 | `restart <resource>`, `ensure <resource>` | Stop the resource if it is running, reread its files from disk and start it |
@@ -178,6 +181,12 @@ Type these in the server console:
 
 Resources add their own commands; the bundled ones add `say <text>` and `players`. Ctrl+C stops the server the same
 way `quit` does.
+
+Bans are kept in `bans.json`, beside `server.cfg`, and last across restarts. A banned client is refused before
+it takes a slot, with the reason. The file is plain JSON you can edit while the server is stopped; if it cannot be
+read, the server refuses to start rather than run with no bans. Run without a configuration file, the server keeps
+bans in memory only. Today the only identifier is the address (`ip:`), so a ban follows an address, not a person:
+someone on a shared or changing address can be caught by another's ban, or get past their own.
 
 Clients that are already connected keep the client scripts they received when they joined, so after `restart` they
 have to reconnect to get new client code.
@@ -253,9 +262,10 @@ both.
 
 ## Limits to know before going public
 
-- **No accounts and no bans.** A player's only identifier is their IP address, names are not unique, and `kick` does
-  not stop someone from rejoining ([#9](https://github.com/CodingRule/SixM/issues/9)). A resource can refuse
-  connections in `playerConnecting`.
+- **No accounts, and bans follow an address.** A player's only identifier is their IP address and names are not
+  unique. `ban` keeps an address out across restarts, but someone on a shared or changing address can be caught by
+  another's ban or get past their own; an identity that survives an IP change is still to come
+  ([#9](https://github.com/CodingRule/SixM/issues/9)). A resource can refuse connections in `playerConnecting`.
 - **One database, shared by all resources.** There are no per-resource permissions, and statements run one at a
   time: a slow statement makes the other resources' statements wait, up to `sql_timeout`.
 - **No server list.** Players need your address.
