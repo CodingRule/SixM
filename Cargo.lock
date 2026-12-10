@@ -1251,6 +1251,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sixm-host"
+version = "0.4.0"
+dependencies = [
+ "sixm-client",
+ "sixm-server",
+ "tokio",
+]
+
+[[package]]
 name = "sixm-launcher-core"
 version = "0.4.0"
 dependencies = [

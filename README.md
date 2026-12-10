@@ -75,7 +75,7 @@ list are at <https://codingrule.github.io/SixM/>.
 | 🧪 | Natives from client Lua | `InvokeNative(id, signature, ...)`, with every argument checked against the signature the script wrote. SixM ships no table of natives. Tested against a stand-in for the game, **not in the game**. See [docs/natives.md](docs/natives.md) |
 | 🧪 | Embeddable client | `sixm.dll` / `libsixm.so` with a C header, for a program hooked into the game. Tested from Rust and C, **not in the game**. See [docs/embedding.md](docs/embedding.md) |
 | ✅ | Standalone executables | Native `sixm-server` and `sixm-client` binaries for Windows and Linux (about 4 MB and 2 MB on Windows). The Linux build is built in CI and has not been run on a real host yet |
-| ❌ | In-game client | Not started. SixM needs its own host inside the game (loader, script thread, native calls); it does not use other projects' hooks. Nothing shows other players in the world |
+| ❌ | In-game client | Not started in the game. SixM needs its own host inside the game (loader, script thread, native calls); it does not use other projects' hooks. The part of the host that needs no game ([`crates/sixm-host`](crates/sixm-host/src/lib.rs): frame loop, local player, a character per player in range) is tested against a stand-in |
 | ❌ | UDP transport | Transport is WebSocket over TCP for now |
 | ❌ | Entity ownership, vehicles, state bags | Only player state is synced |
 | ❌ | Server-authoritative validation | Client-reported state is sanity-checked, not validated against game rules |

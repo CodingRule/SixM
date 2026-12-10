@@ -1,0 +1,16 @@
+[package]
+name = "sixm-host"
+description = "SixM's in-game host, without the game: the frame loop, the player sync and the game interface it needs."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sixm-client.workspace = true
+tokio = { version = "1", features = ["rt", "time"] }
+
+[dev-dependencies]
+sixm-server = { path = "../sixm-server" }
+tokio = { version = "1", features = ["rt", "time", "sync"] }
