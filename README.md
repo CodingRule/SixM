@@ -393,7 +393,7 @@ framework layer to call into.
 - [ ] UDP transport ([#6](https://github.com/CodingRule/SixM/issues/6))
 - [x] Vehicles made by server scripts and streamed to clients, protocol version 4. See [docs/scripting.md](docs/scripting.md#vehicles)
 - [x] Entity ownership (one player simulates each vehicle) and seats, protocol version 5. See [docs/vehicles.md](docs/vehicles.md)
-- [ ] Vehicles in the C interface for embedding
+- [x] Vehicles and seats in the C interface for embedding. See [docs/embedding.md](docs/embedding.md#vehicles)
 - [ ] Server-authoritative validation
 - [ ] State bags
 - [ ] Additional script runtimes (JavaScript, C#)? Undecided

@@ -1,9 +1,11 @@
 # Vehicles and entity ownership
 
 > [!NOTE]
-> This is a design note for [#24](https://github.com/CodingRule/SixM/issues/24). **Steps 1 to 3 are implemented**:
-> server scripts make vehicles, snapshots carry them to the players near them, one player at a time owns and moves
-> each, and players take seats (protocol 5, [scripting.md](scripting.md#vehicles)). The embedding interface is not.
+> This is a design note for [#24](https://github.com/CodingRule/SixM/issues/24). **All four steps are
+> implemented**: server scripts make vehicles, snapshots carry them to the players near them, one player at a time
+> owns and moves each, players take seats (protocol 5, [scripting.md](scripting.md#vehicles)), and a host program
+> drives them through the C interface ([embedding.md](embedding.md#vehicles)). None of it has run inside a game:
+> SixM has no in-game host yet.
 
 SixM synchronises one thing today: each player's own state, sent by that player. A world also has vehicles, and
 later objects and non-player characters. Each of these needs:
@@ -197,7 +199,9 @@ Each is its own issue and pull request, testable with the headless client:
    leaving. The speed and jump checks. **Done.**
 3. **Seats.** `vehicle` and `seat` in `STATE`, seat claims, the occupant functions and events. **Done**, with the
    seat in control messages rather than in `STATE` (see above).
-4. **Embedding.** The C interface additions and their callbacks.
+4. **Embedding.** The C interface additions and their callbacks. **Done**, without an ABI change: the callbacks
+   go at the end of `sixm_callbacks`, which a host built before them may pass shorter, and a player's vehicle and
+   seat use reserved bytes of `sixm_player`.
 
 ## Questions still open
 

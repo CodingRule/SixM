@@ -15,6 +15,11 @@
  *     from the thread natives may be called from (the game's script thread).
  *   - Each frame, tell the client where the local player is
  *     (sixm_client_set_state) and read the others (sixm_client_players).
+ *   - Vehicles: read the ones in range with sixm_client_vehicles. The server
+ *     hands each to one client, its owner (vehicle_owned callback); for those,
+ *     set the state your game simulates each frame
+ *     (sixm_client_set_vehicle_state). Seats are asked for with
+ *     sixm_client_enter_vehicle and given by the server (seated callback).
  *
  * Rules:
  *   - Use one client from one thread: the thread that created it.
@@ -46,6 +51,7 @@ extern "C" {
 #define SIXM_E_NOT_CONNECTED -2
 #define SIXM_E_BUSY          -3
 #define SIXM_E_INTERNAL      -4
+#define SIXM_E_NOT_OWNED     -5 /* the vehicle is another client's to move */
 
 /* sixm_client_status / sixm_client_pump. */
 #define SIXM_STATUS_CONNECTING   0
@@ -74,10 +80,31 @@ typedef struct sixm_entity_state {
 typedef struct sixm_player {
     uint16_t          id;
     uint8_t           streamed;    /* 1: in range, `state` is meaningful */
-    uint8_t           reserved[5];
+    uint8_t           seat;        /* the seat in `vehicle`; 0 is the driver's */
+    uint16_t          vehicle;     /* the vehicle the player sits in, 0 for none */
+    uint8_t           reserved[2];
     sixm_entity_state state;
     char              name[64];    /* NUL-terminated, cut to fit */
 } sixm_player;
+
+/* A shared vehicle's state. 64 bytes. */
+typedef struct sixm_vehicle_state {
+    float    x, y, z;
+    float    yaw, pitch, roll;    /* degrees */
+    float    vx, vy, vz;          /* velocity */
+    float    wx, wy, wz;          /* angular velocity, degrees per second */
+    uint16_t owner;               /* the player who simulates it, 0 for the server */
+    uint16_t flags;
+    uint32_t reserved;
+    uint64_t model;               /* 64-bit model key, 0 when unknown */
+} sixm_vehicle_state;
+
+typedef struct sixm_vehicle {
+    uint16_t           id;
+    uint8_t            owned;     /* 1: this client simulates it */
+    uint8_t            reserved[5];
+    sixm_vehicle_state state;
+} sixm_vehicle;
 
 /*
  * Natives. SixM has no table of natives: a script names one by its 64-bit id
@@ -116,6 +143,18 @@ typedef struct sixm_callbacks {
     sixm_native_exists_fn native_exists;
     /* NULL: no game is attached, and scripts that call natives get an error. */
     sixm_native_invoke_fn native_invoke;
+    /* Added later in ABI 2: a host built without them passes a smaller
+       struct_size, and they are treated as NULL. */
+    /* This client simulates vehicle `id` from now on, starting from the
+       state sixm_client_vehicles gives; report it with
+       sixm_client_set_vehicle_state. */
+    void (*vehicle_owned)(void* user, uint16_t id);
+    void (*vehicle_disowned)(void* user, uint16_t id);
+    /* The local player sits in `seat` of `vehicle` now; `vehicle` 0: nowhere. */
+    void (*seated)(void* user, uint16_t vehicle, uint8_t seat);
+    /* A seat request was refused: "no such vehicle", "no such seat",
+       "too far" or "seat taken". */
+    void (*seat_refused)(void* user, uint16_t vehicle, uint8_t seat, const char* reason);
 } sixm_callbacks;
 
 typedef struct sixm_options {
@@ -162,6 +201,20 @@ int sixm_client_set_state(sixm_client* client, const sixm_entity_state* state);
 
 /* Copy up to `capacity` other players to `out`; returns how many there are. */
 size_t sixm_client_players(const sixm_client* client, sixm_player* out, size_t capacity);
+
+/* Copy up to `capacity` vehicles in range to `out`; returns how many there are. */
+size_t sixm_client_vehicles(const sixm_client* client, sixm_vehicle* out, size_t capacity);
+
+/* The state of a vehicle this client owns, as the game simulates it. Sent on
+   the next tick. SIXM_E_NOT_OWNED when it is not this client's; `owner` is
+   ignored. SIXM_E_INVALID_ARG for a state holding NaN or infinity. */
+int sixm_client_set_vehicle_state(sixm_client* client, uint16_t id, const sixm_vehicle_state* state);
+
+/* Seats. The answer comes to the seated or seat_refused callback. */
+int sixm_client_enter_vehicle(sixm_client* client, uint16_t vehicle, uint8_t seat);
+int sixm_client_leave_vehicle(sixm_client* client);
+/* 1 and the vehicle and seat (each pointer may be NULL), or 0 when in none. */
+int sixm_client_seat(const sixm_client* client, uint16_t* vehicle, uint8_t* seat);
 
 /* Events. `args_json` is a JSON array such as "[1, \"two\"]", or NULL for none.
    emit:    to the server, like Lua's TriggerServerEvent.

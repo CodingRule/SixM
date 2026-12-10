@@ -18,7 +18,7 @@ use sixm_lua::{lua_to_json, Host, LuaRuntime, Side};
 use sixm_protocol::command::split_command;
 use sixm_protocol::{
     decode_snapshot, encode_entity_state, encode_state, sanitize_name, Baseline, ClientResource,
-    Msg, SharedEntity, COMMAND_EVENT,
+    Msg, COMMAND_EVENT,
 };
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
@@ -26,7 +26,7 @@ use tokio_tungstenite::tungstenite::Message;
 pub mod game;
 
 pub use game::GameBridge;
-pub use sixm_protocol::{flags, EntityState, DEFAULT_PORT, PROTOCOL_VERSION};
+pub use sixm_protocol::{flags, EntityState, SharedEntity, DEFAULT_PORT, PROTOCOL_VERSION};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

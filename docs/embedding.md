@@ -74,6 +74,10 @@ void every_frame(void) {
 | `sixm_client_emit(client, event, args_json)` | Send an event to the server (`TriggerServerEvent`) |
 | `sixm_client_trigger(client, event, args_json)` | Send an event to the client-side scripts (`TriggerEvent`): a key press, a spawn |
 | `sixm_client_command(client, line)` | Run a command line as if the player typed it |
+| `sixm_client_vehicles(client, out, capacity)` | The vehicles in range, their states, and which ones this client owns |
+| `sixm_client_set_vehicle_state(client, id, state)` | The state of a vehicle this client owns, as the game simulates it. `SIXM_E_NOT_OWNED` for any other |
+| `sixm_client_enter_vehicle(client, vehicle, seat)`, `sixm_client_leave_vehicle(client)` | Ask the server for a seat (`0` is the driver's), or to get out |
+| `sixm_client_seat(client, &vehicle, &seat)` | `1` and where the local player sits, or `0` |
 | `sixm_client_disconnect(client, reason)` | Leave the server |
 | `sixm_client_destroy(client)` | Disconnect if needed and free everything |
 
@@ -88,6 +92,9 @@ All optional, all called inside `sixm_client_pump`.
 | `disconnected(user, reason)` | The connection ended |
 | `native_exists(user, id)` | A script asks whether your game build has a native |
 | `native_invoke(user, id, args, argc, ret, retc)` | A script calls a native |
+| `vehicle_owned(user, id)`, `vehicle_disowned(user, id)` | This client starts or stops simulating a vehicle |
+| `seated(user, vehicle, seat)` | The local player sits there now; `vehicle` `0` means nowhere |
+| `seat_refused(user, vehicle, seat, reason)` | A seat request was refused, with why |
 
 Leave `native_invoke` null and the client behaves like the headless one: scripts that call natives get an error.
 
@@ -103,11 +110,26 @@ Return anything other than `SIXM_OK` and the script's call fails with an error i
   `sixm_client_destroy` (it does nothing).
 - **Strings** are NUL-terminated UTF-8. A string handed to a callback is valid only during that callback.
 - **Struct sizes.** Set `struct_size` in `sixm_options` and `sixm_callbacks`. `sixm_client_create` returns null if
-  either is smaller than the library expects.
+  either is smaller than the library expects. The vehicle and seat callbacks came later in ABI 2: a host built
+  before them passes a smaller `sixm_callbacks`, which is accepted, and they stay unset.
 - **`allow_natives`** lets the server's scripts call natives. A script writes its own signatures and a wrong one
   can crash the game. Leave it `0` unless the player chose to trust the server.
 - **Your callback is the last word.** SixM cannot tell what an id does. Refuse ids you do not know, and refuse
   anything that reaches the game's own online services. Keep a modified game offline.
+
+## Vehicles
+
+The server hands each vehicle to one client, its owner, which simulates it ([vehicles.md](vehicles.md)). In a game:
+
+1. Each frame, read `sixm_client_vehicles`. Make a local vehicle for each new id, remove the ones that are gone, and
+   place the others from their state: these are driven by someone else.
+2. When `vehicle_owned` fires for an id, your game drives that vehicle from now on, starting from the state in
+   `sixm_client_vehicles`. Each frame, hand its state to `sixm_client_set_vehicle_state`.
+3. When `vehicle_disowned` fires, stop driving it and place it from the snapshots again.
+4. Seats are the server's to give: ask with `sixm_client_enter_vehicle`, and put the player in the seat when
+   `seated` says so. Other players' seats are in `sixm_player.vehicle` and `.seat`.
+
+Entity ids are the server's and the same for every client. Keep your own map from them to your game's references.
 
 ## Checking your build
 
