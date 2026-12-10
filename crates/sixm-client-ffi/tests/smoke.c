@@ -17,17 +17,25 @@
 
 CHECK_SIZE(sixm_entity_state, 40);
 CHECK_SIZE(sixm_player, 112);
-CHECK_SIZE(sixm_callbacks, 16 + 10 * sizeof(void*));
+CHECK_SIZE(sixm_callbacks, 16 + 11 * sizeof(void*));
 CHECK_SIZE(sixm_vehicle_state, 64);
 CHECK_SIZE(sixm_vehicle, 72);
 CHECK_SIZE(sixm_options, 12 + 4 + 3 * sizeof(void*));
 
 static int g_logged;
+static int g_net_events;
 
 static void on_log(void* user, const char* line) {
     (void)user;
     (void)line;
     ++g_logged;
+}
+
+static void on_net_event(void* user, const char* name, const char* args_json) {
+    (void)user;
+    (void)name;
+    (void)args_json;
+    ++g_net_events;
 }
 
 int main(void) {
@@ -54,6 +62,7 @@ int main(void) {
     memset(&callbacks, 0, sizeof(callbacks));
     callbacks.struct_size = sizeof(callbacks);
     callbacks.log = on_log;
+    callbacks.net_event = on_net_event;
 
     if (sixm_client_create(NULL, NULL) != NULL) return 2;
     client = sixm_client_create(&options, &callbacks);
@@ -70,6 +79,8 @@ int main(void) {
     }
     if (sixm_client_last_error(client, error, sizeof(error)) == 0) return 8;
     printf("failed as expected: %s\n", error);
+    /* Nothing connected, so the server sent nothing. */
+    if (g_net_events != 0) return 9;
     sixm_client_destroy(client);
     printf("ok\n");
     return 0;

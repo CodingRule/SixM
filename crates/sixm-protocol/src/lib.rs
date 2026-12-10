@@ -53,6 +53,7 @@ pub mod flags {
         SHOOTING = bit 2;
         DEAD = bit 3;
         SPRINTING = bit 4;
+        JUMPING = bit 5;
     }
 }
 
@@ -752,6 +753,19 @@ mod tests {
         assert_eq!(seen, (1 << super::flags::NAMED.len()) - 1);
         assert_eq!(super::flags::IN_VEHICLE, 1);
         assert_eq!(super::flags::SPRINTING, 16);
+        assert_eq!(super::flags::JUMPING, 32);
+        assert!(super::flags::NAMED.contains(&("JUMPING", 32)));
+    }
+
+    #[test]
+    fn a_jumping_player_keeps_the_flag_through_a_state_frame() {
+        let state = EntityState {
+            flags: flags::JUMPING | flags::SPRINTING,
+            ..EntityState::default()
+        };
+        let (_, decoded) = decode_state(&encode_state(1, &state)).unwrap();
+        assert_eq!(decoded.flags & flags::JUMPING, flags::JUMPING);
+        assert_eq!(decoded, state);
     }
 
     use super::*;

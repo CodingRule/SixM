@@ -87,6 +87,13 @@ pub trait ClientListener {
     fn seated(&self, _vehicle: u16, _seat: u8) {}
     /// A request for a seat was refused, with why.
     fn seat_refused(&self, _vehicle: u16, _seat: u8, _reason: &str) {}
+    /// The server sent this client an event (Lua: `TriggerClientEvent`).
+    /// Called for every event that arrives over the network, before any
+    /// client script sees it, whether or not a script registered it and
+    /// whether or not scripts run at all. Events raised on the client itself
+    /// (`TriggerEvent`, `playerJoined`, `onClientResourceStart` and the like)
+    /// do not come here.
+    fn net_event(&self, _name: &str, _args: &[Json]) {}
 }
 
 /// A shared entity this client owns.
@@ -631,6 +638,7 @@ impl Client {
                 self.trigger_event("playerLeft", &args, i64::from(id), false);
             }
             Msg::Event { name, args, .. } => {
+                inner.listener.net_event(&name, &args);
                 self.trigger_event(&name, &args, 0, true);
             }
             Msg::Pong { ts } => inner.ping.set((now_ms() - ts).max(0.0) as i32),

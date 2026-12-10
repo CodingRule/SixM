@@ -132,6 +132,7 @@ struct Host {
     disowned: RefCell<Vec<u16>>,
     seated: RefCell<Vec<(u16, u8)>>,
     refused: RefCell<Vec<String>>,
+    net_events: RefCell<Vec<(String, String)>>,
 }
 
 unsafe fn text(pointer: *const c_char) -> String {
@@ -195,6 +196,13 @@ unsafe extern "C" fn on_seat_refused(
         .push(text(reason));
 }
 
+unsafe extern "C" fn on_net_event(user: *mut c_void, name: *const c_char, args: *const c_char) {
+    (*(user as *const Host))
+        .net_events
+        .borrow_mut()
+        .push((text(name), text(args)));
+}
+
 unsafe extern "C" fn native_exists(_user: *mut c_void, id: u64) -> c_int {
     c_int::from(id == 0x10 || id == 0x11)
 }
@@ -236,6 +244,7 @@ fn callbacks(host: &Host, with_game: bool) -> SixmCallbacks {
         vehicle_disowned: Some(on_disowned),
         seated: Some(on_seated),
         seat_refused: Some(on_seat_refused),
+        net_event: Some(on_net_event),
     }
 }
 
@@ -672,6 +681,79 @@ fn a_host_built_before_the_vehicle_callbacks_still_connects() {
 }
 
 #[test]
+fn a_host_hears_every_event_the_server_sends_as_json() {
+    let server = Server::start("net-events");
+    let host = Host::default();
+    let embedded = Embedded::create(server.port, "Listener", &host, true);
+    embedded.connect();
+
+    // `bridge:go` reaches the host, then the script, which asks for `bridge:echo` back.
+    assert_eq!(embedded.emit("bridge:start", "[]"), SIXM_OK);
+    embedded.pump_until("the echo", || has(&host.lines, "got\t12.5"));
+    let heard = host.net_events.borrow();
+    let names: Vec<&str> = heard.iter().map(|(name, _)| name.as_str()).collect();
+    let go = names
+        .iter()
+        .position(|n| *n == "bridge:go")
+        .expect("bridge:go");
+    let echo = names
+        .iter()
+        .position(|n| *n == "bridge:echo")
+        .expect("bridge:echo");
+    assert!(go < echo, "{heard:?}");
+    assert_eq!(heard[go].1, "[]");
+    assert_eq!(heard[echo].1, "[12.5]");
+    // An event the host raises itself goes to the scripts only.
+    drop(heard);
+    let (event, args) = (
+        CString::new("host:key").unwrap(),
+        CString::new(r#"["F4", true]"#).unwrap(),
+    );
+    assert_eq!(
+        unsafe { sixm_client_trigger(embedded.client, event.as_ptr(), args.as_ptr()) },
+        SIXM_OK
+    );
+    assert!(has(&host.lines, "key\tF4\ttrue"));
+    assert!(!host
+        .net_events
+        .borrow()
+        .iter()
+        .any(|(n, _)| n == "host:key"));
+}
+
+#[test]
+fn a_host_built_before_the_net_event_callback_is_never_handed_one() {
+    let server = Server::start("old-net-events");
+    let host = Host::default();
+    let mut callbacks = callbacks(&host, false);
+    // The struct without `net_event`: the pointer past its end must not be read.
+    callbacks.struct_size = std::mem::offset_of!(SixmCallbacks, net_event) as u32;
+    let address = CString::new("127.0.0.1").unwrap();
+    let name = CString::new("Older").unwrap();
+    let options = SixmOptions {
+        struct_size: std::mem::size_of::<SixmOptions>() as u32,
+        port: server.port,
+        secure: 0,
+        run_scripts: 1,
+        allow_natives: 0,
+        reserved: [0; 3],
+        host: address.as_ptr(),
+        name: name.as_ptr(),
+        build: std::ptr::null(),
+    };
+    let client = unsafe { sixm_client_create(&options, &callbacks) };
+    assert!(!client.is_null());
+    let older = Embedded { client };
+    older.connect();
+    assert_eq!(older.emit("bridge:start", "[]"), SIXM_OK);
+    // The script ran on `bridge:go`, so the event arrived; the host was not called.
+    older.pump_until("the script error", || {
+        has(&host.lines, "no game is attached")
+    });
+    assert!(host.net_events.borrow().is_empty());
+}
+
+#[test]
 fn the_structs_have_the_layout_the_header_documents() {
     use std::mem::{offset_of, size_of};
     // sixm_player: the vehicle and seat took reserved bytes; the size did not change.
@@ -689,4 +771,8 @@ fn the_structs_have_the_layout_the_header_documents() {
     assert_eq!(offset_of!(SixmVehicleState, model), 56);
     assert_eq!(size_of::<SixmVehicle>(), 72);
     assert_eq!(offset_of!(SixmVehicle, state), 8);
+    // sixm_callbacks grows at its end only: `net_event` is its last pointer.
+    let pointer = size_of::<usize>();
+    assert_eq!(offset_of!(SixmCallbacks, net_event), 16 + 10 * pointer);
+    assert_eq!(size_of::<SixmCallbacks>(), 16 + 11 * pointer);
 }

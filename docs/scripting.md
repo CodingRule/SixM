@@ -203,8 +203,8 @@ DropPlayer(3, 'Kicked by an admin')
 BanPlayer(4, 'Cheating')
 ```
 
-`PlayerFlags` names the bits of `GetPlayerFlags`, on both sides: `IN_VEHICLE`, `AIMING`, `SHOOTING`, `DEAD` and
-`SPRINTING` ([protocol.md](protocol.md#stateflags)). Test one with Lua's `&`:
+`PlayerFlags` names the bits of `GetPlayerFlags`, on both sides: `IN_VEHICLE`, `AIMING`, `SHOOTING`, `DEAD`,
+`SPRINTING` and `JUMPING` ([protocol.md](protocol.md#stateflags)). Test one with Lua's `&`:
 
 ```lua
 if GetPlayerFlags(id) & PlayerFlags.IN_VEHICLE ~= 0 then

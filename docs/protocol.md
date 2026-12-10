@@ -165,8 +165,9 @@ Both frame types embed this structure. Offsets are relative to the start of the 
 | 2 | `0x0004` | `SHOOTING` |
 | 3 | `0x0008` | `DEAD` |
 | 4 | `0x0010` | `SPRINTING` |
+| 5 | `0x0020` | `JUMPING` |
 
-Bits 5–15 are unused.
+Bits 6–15 are unused.
 
 These flags are fields in the wire format. Nothing in SixM drives a game from them yet. Scripts read them with `GetPlayerFlags`
 and name them with `PlayerFlags` ([scripting.md](scripting.md)).
