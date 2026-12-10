@@ -128,8 +128,8 @@ cc -Wall -Iinclude crates/sixm-client-ffi/tests/smoke.c -Ltarget/debug -lsixm -o
 LD_LIBRARY_PATH=target/debug ./smoke
 ```
 
-It prints `ok` and exits with 0. The MSVC commands are the ones this was checked with, as C and as C++; the Linux
-ones have not been run.
+It prints `ok` and exits with 0. CI runs both, as C and as C++, with warnings as errors, on every change. On Linux
+the build needs OpenSSL's headers and `pkg-config` (`libssl-dev` on Debian and Ubuntu).
 
 ## Changes in 0.4
 

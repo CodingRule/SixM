@@ -45,6 +45,28 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Test
         run: cargo test --workspace --locked
+      # A C and a C++ program built against include/sixm.h and the library, so the
+      # header cannot drift from it unnoticed (docs/embedding.md, "Checking your build").
+      - name: C interface smoke test (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo build -p sixm-client-ffi --locked
+          cc -Wall -Wextra -Werror -Iinclude crates/sixm-client-ffi/tests/smoke.c -Ltarget/debug -lsixm -o target/smoke
+          c++ -Wall -Wextra -Werror -x c++ -Iinclude crates/sixm-client-ffi/tests/smoke.c -Ltarget/debug -lsixm -o target/smoke_cpp
+          LD_LIBRARY_PATH=target/debug target/smoke
+          LD_LIBRARY_PATH=target/debug target/smoke_cpp
+      - name: C interface smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          cargo build -p sixm-client-ffi --locked || exit /b 1
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
+          mkdir target\smoke 2>nul
+          cl /nologo /W4 /WX /I include crates\sixm-client-ffi\tests\smoke.c /Fo:target\smoke\ /Fe:target\smoke\smoke.exe /link target\debug\sixm.dll.lib || exit /b 1
+          cl /nologo /W4 /WX /TP /I include crates\sixm-client-ffi\tests\smoke.c /Fo:target\smoke\ /Fe:target\smoke\smoke_cpp.exe /link target\debug\sixm.dll.lib || exit /b 1
+          set PATH=%CD%\target\debug;%PATH%
+          target\smoke\smoke.exe || exit /b 1
+          target\smoke\smoke_cpp.exe || exit /b 1
 
   launcher:
     name: Launcher builds (Windows)
