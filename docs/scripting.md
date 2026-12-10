@@ -184,6 +184,11 @@ be passed in events.
 | `GetPlayerModel(id)` | S | The player's 64-bit model key as an integer (`0` when unknown or for an unknown id) |
 | `GetPlayerFlags(id)` | S | The player's state flags as a bitmask, see `PlayerFlags` below (`0` for an unknown id) |
 | `DropPlayer(id, reason)` | S | Disconnects the player with `reason` |
+| `BanPlayer(id, reason)` | S | Bans every identifier of the player and disconnects them. `false` for an unknown id |
+| `BanIdentifier(identifier, reason)` | S | Bans one identifier (as `GetPlayerIdentifiers` gives it) and disconnects whoever playing has it. `false` when it is not an identifier |
+| `UnbanIdentifier(identifier)` | S | Lifts a ban. `true` when there was one |
+| `GetBan(identifier)` | S | `{ identifier, reason, at }` (`at` in Unix seconds) for a banned identifier, or `nil` |
+| `GetBans()` | S | Every ban, as a list of those tables |
 
 Player ids start at 1; a new player gets the lowest free id. Functions that take an id accept a number or a string
 holding one.
@@ -195,6 +200,7 @@ for _, id in ipairs(GetPlayers()) do
 end
 
 DropPlayer(3, 'Kicked by an admin')
+BanPlayer(4, 'Cheating')
 ```
 
 `PlayerFlags` names the bits of `GetPlayerFlags`, on both sides: `IN_VEHICLE`, `AIMING`, `SHOOTING`, `DEAD` and
