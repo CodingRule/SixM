@@ -65,12 +65,51 @@ wrong kind is a script error. Nothing is guessed.
 | `vector3` | A `vector3` (any table with numeric `x`, `y` and `z`) | `vector3` |
 | `string` | A string without NUL bytes | Cannot be returned |
 | `void` | Only as `returns` | Nothing |
-| `pointer` | **Cannot be passed.** | |
+| `out_int32`, `out_int64`, `out_hash`, `out_bool`, `out_float`, `out_entity`, `out_vector3`, `out_vector3_padded` | **Nothing**: see [Out-parameters](#out-parameters) | An extra result |
+| `pointer` | **Cannot be passed.** An out-parameter with a type can | |
 
 **Entities.** An entity is a 16-byte reference, and in Lua it is a table with two integer fields, `lo` and `hi`.
 Treat it as opaque: get it from one native and hand it to another. Two entity values are equal with `==` when
 they refer to the same entity, and `tostring` prints the reference. Entity values mean something only on the
 client that got them; do not send one to the server or to another player.
+
+## Out-parameters
+
+Some natives hand values back by writing through pointers. Name each such parameter with an `out_` type and pass
+**no value** for it. SixM passes the address of a buffer of its own, and after the call gives back what the native
+wrote there, as extra results after the return value, in signature order:
+
+```lua
+-- ids and signatures are examples, not real ones
+local found, ground_z = InvokeNative(0x3333333333333333,
+  { args = { 'vector3', 'out_float' }, returns = 'bool' }, vector3(10, 20, 100))
+
+-- A native returning nothing: the out values are the results.
+local min, max = InvokeNative(0x4444444444444444,
+  { args = { 'hash', 'out_vector3_padded', 'out_vector3_padded' } }, 'some_name')
+```
+
+| Out type | Read from the buffer as |
+|---|---|
+| `out_int32` (also `out_int`, `out_int8`, `out_uint8`, `out_int16`, `out_uint16`, `out_uint32`) | A 32-bit integer in the first 4 bytes |
+| `out_int64` (also `out_uint64`, `out_any`) | The first 8 bytes |
+| `out_hash` | A 32-bit hash in the first 4 bytes |
+| `out_bool` | The first byte; non-zero is `true` |
+| `out_float` | A 32-bit float in the first 4 bytes |
+| `out_entity` (also `out_ped`, `out_vehicle`, `out_object`, `out_guid`) | 16 bytes, as a returned entity |
+| `out_vector3` | Two cells, as a `vector3` passed by value: `x` and `y` in the first, `z` in the second |
+| `out_vector3_padded` | Three cells, one float at the start of each: `x`, `y`, `z` |
+
+A vector in memory may be laid out differently from one passed by value. SixM cannot know which one a native
+uses, so the signature says it: `out_vector3` or `out_vector3_padded`.
+
+**Every buffer is 32 bytes**, zeroed for the type's width. The rest holds a known pattern. If a native writes past
+the width its type declares, the call is an error ("the native wrote more than its type holds; check the
+signature") rather than a value: the signature is wrong, and what was read cannot be trusted. A native that writes
+more than 32 bytes has still overrun the buffer; that is what a wrong signature risks, as with any other argument.
+
+An **untyped `pointer`** stays refused: SixM would not know how much room to give or how to read it. A call has at
+most 16 out-parameters.
 
 ## What protects the player
 
@@ -94,6 +133,7 @@ A native takes and returns 8-byte cells. SixM packs the arguments and the host p
 | Entity reference | Two: `lo`, then `hi` |
 | `vector3` | Two: `x` in the low half of the first and `y` in the high half, then `z` |
 | `string` | One: a pointer to NUL-terminated text that stays valid for the call |
+| `out_...` | One: a pointer to a 32-byte buffer that stays valid for the call |
 
 A return value uses the same layouts: 0, 1 or 2 cells.
 
