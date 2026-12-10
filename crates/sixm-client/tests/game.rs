@@ -43,6 +43,11 @@ const HASH_OF: u64 = 0x12;
 const ALWAYS_FAILS: u64 = 0x13;
 const NOT_IN_THIS_BUILD: u64 = 0x14;
 const SET_POSITION: u64 = 0x15;
+/// Writes through its out-parameters (int32, float, bool, vector3, entity,
+/// padded vector3) from its one input, and returns the input doubled.
+const FILLS_OUTS: u64 = 0x16;
+/// Writes two cells through a pointer its signature says holds one.
+const WRITES_TOO_MUCH: u64 = 0x17;
 const PLAYER: (u64, u64) = (0x1111_2222_3333_4444, 0x5555_6666_7777_8888);
 
 /// A game that knows a handful of ids and records every call.
@@ -76,6 +81,34 @@ impl GameBridge for FakeGame {
                 ret[0] = 0xDEAD_BEEF;
             }
             ALWAYS_FAILS => return Err("the game said no".to_string()),
+            FILLS_OUTS => {
+                let input = args[0] as u32 as i32;
+                let at = |i: usize| args[i] as usize as *mut u64;
+                // SAFETY: the client passes live out buffers of at least 4 cells.
+                unsafe {
+                    at(1).write(u64::from((input + 1) as u32));
+                    at(2).write(f(input as f32 / 2.0));
+                    at(3).write(1);
+                    at(4).write(f(1.0) | f(2.0) << 32);
+                    at(4).add(1).write(f(3.0));
+                    at(5).write(PLAYER.0);
+                    at(5).add(1).write(PLAYER.1);
+                    at(6).write(f(4.0));
+                    at(6).add(1).write(f(5.0));
+                    at(6).add(2).write(f(6.0));
+                }
+                if let Some(cell) = ret.first_mut() {
+                    *cell = u64::from((input * 2) as u32);
+                }
+            }
+            WRITES_TOO_MUCH => {
+                let at = args[0] as usize as *mut u64;
+                // SAFETY: as above; two cells fit in the buffer.
+                unsafe {
+                    at.write(1);
+                    at.add(1).write(2);
+                }
+            }
             _ => ret.iter_mut().for_each(|cell| *cell = 7),
         }
         Ok(())
@@ -256,4 +289,52 @@ fn without_a_game_the_functions_exist_and_say_so() {
     assert_eq!(lines[2], format!("true\t{}", sixm_natives::joaat("adder")));
     // SixM carries no table of natives or models, so the functions that read one are gone.
     assert_eq!(lines[3], "nil\tnil\tnil");
+}
+
+#[test]
+fn out_parameters_come_back_as_extra_results_after_the_return_value() {
+    let fx = fixture(true, true);
+    let lines = fx.run(
+        r#"
+        local sig = { args = { "int32", "out_int32", "out_float", "out_bool", "out_vector3", "out_entity", "out_vector3_padded" },
+                      returns = "int32" }
+        local doubled, n, half, yes, v, ped, padded = InvokeNative(0x16, sig, 21)
+        print(doubled, n, half, yes, v.x, v.y, v.z, tostring(ped), padded.x, padded.y, padded.z)
+        -- With no return value the out values are the results.
+        local only = InvokeNative(0x16, { args = { "int32", "out_int32", "out_float", "out_bool",
+          "out_vector3", "out_entity", "out_vector3_padded" } }, 1)
+        print(only)
+        "#,
+    );
+    assert_eq!(
+        lines,
+        vec![
+            "42	22	10.5	true	1.0	2.0	3.0	entity(55556666777788881111222233334444)	4.0	5.0	6.0",
+            "2",
+        ]
+    );
+    // The script passed one value; the game got one value and six pointers.
+    let calls = fx.game.calls.borrow();
+    assert_eq!(calls[0].1.len(), 7);
+    assert_eq!(calls[0].1[0], 21);
+}
+
+#[test]
+fn a_native_that_writes_past_its_out_type_is_a_script_error() {
+    let fx = fixture(true, true);
+    let lines = fx.run(
+        r#"
+        local ok, err = pcall(InvokeNative, 0x17, { args = { "out_int32" } })
+        print(ok, err)
+        print(pcall(InvokeNative, 0x16, { args = { "pointer" } }, 0))
+        "#,
+    );
+    assert!(
+        lines[0].starts_with("false	") && lines[0].contains("wrote more than its type holds"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[1].starts_with("false	") && lines[1].contains("untyped pointer"),
+        "{lines:?}"
+    );
 }

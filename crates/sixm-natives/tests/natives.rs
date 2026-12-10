@@ -155,3 +155,108 @@ fn signatures_parse_and_refuse_pointers() {
         5
     );
 }
+
+#[test]
+fn out_parameters_take_no_value_and_point_at_zeroed_buffers() {
+    use sixm_natives::{Out, OUT_BUFFER_CELLS, OUT_GUARD};
+    let sig =
+        Signature::parse(&["int32", "out_float", "out_vector3", "out_entity"], "bool").unwrap();
+    assert_eq!(sig.inputs(), 1);
+    let packed = pack_args(&sig.params, &[Value::Int(5)]).unwrap();
+    assert_eq!(packed.cells().len(), 4);
+    assert_eq!(packed.cells()[0], 5);
+    assert_eq!(packed.out_count(), 3);
+    // Each pointer is a buffer of its own: zeroed for its type, guarded past it.
+    for (cell, out) in packed.cells()[1..]
+        .iter()
+        .zip([Out::Float, Out::Vector3, Out::Entity])
+    {
+        // SAFETY: the buffer is owned by `packed`, alive here, OUT_BUFFER_CELLS long.
+        let buffer =
+            unsafe { std::slice::from_raw_parts(*cell as usize as *const u64, OUT_BUFFER_CELLS) };
+        assert!(buffer[..out.cells()].iter().all(|&c| c == 0));
+        assert!(buffer[out.cells()..].iter().all(|&c| c == OUT_GUARD));
+    }
+    // Untouched by a native, they read as zero values.
+    assert_eq!(
+        packed.outputs().unwrap(),
+        vec![
+            Value::Float(0.0),
+            Value::Vector3([0.0, 0.0, 0.0]),
+            Value::Entity(EntityRef::default())
+        ]
+    );
+}
+
+#[test]
+fn out_values_are_read_as_their_type_says() {
+    use sixm_natives::Out;
+    let f = |v: f32| u64::from(v.to_bits());
+    assert_eq!(Out::Int.read(&[u64::from(-3i32 as u32)]), Value::Int(-3));
+    assert_eq!(Out::Hash.read(&[0xDEAD_BEEF]), Value::Int(0xDEAD_BEEF));
+    assert_eq!(Out::Cell.read(&[u64::MAX]), Value::Int(-1));
+    assert_eq!(
+        Out::Bool.read(&[0x0100]),
+        Value::Bool(false),
+        "only the first byte counts"
+    );
+    assert_eq!(Out::Bool.read(&[1]), Value::Bool(true));
+    assert_eq!(Out::Float.read(&[f(2.5)]), Value::Float(2.5));
+    assert_eq!(
+        Out::Vector3.read(&[f(1.0) | f(2.0) << 32, f(3.0)]),
+        Value::Vector3([1.0, 2.0, 3.0])
+    );
+    assert_eq!(
+        Out::Vector3Padded.read(&[f(1.0), f(2.0), f(3.0)]),
+        Value::Vector3([1.0, 2.0, 3.0])
+    );
+    assert_eq!(
+        Out::Entity.read(&[7, 9]),
+        Value::Entity(EntityRef { lo: 7, hi: 9 })
+    );
+}
+
+#[test]
+fn a_native_writing_past_an_out_type_is_an_error_not_a_value() {
+    let sig = Signature::parse(&["out_int32"], "void").unwrap();
+    let packed = pack_args(&sig.params, &[]).unwrap();
+    // What a native with a wrong signature does: it writes two cells where
+    // the script said one.
+    let buffer = packed.cells()[0] as usize as *mut u64;
+    // SAFETY: the buffer is owned by `packed`, alive here, and longer than 2 cells.
+    unsafe {
+        buffer.write(42);
+        buffer.add(1).write(43);
+    }
+    let error = packed.outputs().unwrap_err().0;
+    assert!(
+        error.contains("out-parameter 1") && error.contains("check the signature"),
+        "{error}"
+    );
+}
+
+#[test]
+fn out_types_parse_and_untyped_pointers_stay_refused() {
+    use sixm_natives::{Out, MAX_OUT_PARAMS};
+    assert_eq!(Type::parse("out_int32"), Some(Type::Out(Out::Int)));
+    assert_eq!(
+        Type::parse("out_vector3_padded"),
+        Some(Type::Out(Out::Vector3Padded))
+    );
+    assert_eq!(Type::parse("out_ped"), Some(Type::Out(Out::Entity)));
+    assert!(
+        Signature::parse(&[], "out_int32").is_err(),
+        "an out type is not a return type"
+    );
+    let refused = Signature::parse(&["pointer"], "void").unwrap_err();
+    assert!(
+        refused.contains("untyped") && refused.contains("out_int32"),
+        "{refused}"
+    );
+    let many = vec!["out_int32"; MAX_OUT_PARAMS + 1];
+    let sig = Signature::parse(&many, "void").unwrap();
+    assert!(pack_args(&sig.params, &[])
+        .unwrap_err()
+        .0
+        .contains("too many out-parameters"));
+}
