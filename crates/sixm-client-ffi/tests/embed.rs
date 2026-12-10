@@ -236,6 +236,7 @@ fn callbacks(host: &Host, with_game: bool) -> SixmCallbacks {
         vehicle_disowned: Some(on_disowned),
         seated: Some(on_seated),
         seat_refused: Some(on_seat_refused),
+        voice: None,
     }
 }
 

@@ -95,6 +95,7 @@ All optional, all called inside `sixm_client_pump`.
 | `vehicle_owned(user, id)`, `vehicle_disowned(user, id)` | This client starts or stops simulating a vehicle |
 | `seated(user, vehicle, seat)` | The local player sits there now; `vehicle` `0` means nowhere |
 | `seat_refused(user, vehicle, seat, reason)` | A seat request was refused, with why |
+| `voice(user, from, seq, audio, length)` | One frame of another player's voice arrived. The server sends it only while that player is in voice range |
 
 Leave `native_invoke` null and the client behaves like the headless one: scripts that call natives get an error.
 
@@ -110,12 +111,23 @@ Return anything other than `SIXM_OK` and the script's call fails with an error i
   `sixm_client_destroy` (it does nothing).
 - **Strings** are NUL-terminated UTF-8. A string handed to a callback is valid only during that callback.
 - **Struct sizes.** Set `struct_size` in `sixm_options` and `sixm_callbacks`. `sixm_client_create` returns null if
-  either is smaller than the library expects. The vehicle and seat callbacks came later in ABI 2: a host built
-  before them passes a smaller `sixm_callbacks`, which is accepted, and they stay unset.
+  either is smaller than the library expects. The vehicle, seat and voice callbacks came later in ABI 2: a host
+  built before them passes a smaller `sixm_callbacks`, which is accepted, and they stay unset.
 - **`allow_natives`** lets the server's scripts call natives. A script writes its own signatures and a wrong one
   can crash the game. Leave it `0` unless the player chose to trust the server.
 - **Your callback is the last word.** SixM cannot tell what an id does. Refuse ids you do not know, and refuse
   anything that reaches the game's own online services. Keep a modified game offline.
+
+## Voice
+
+| Function | What it does |
+|---|---|
+| `sixm_client_voice_range(client)` | How far voices carry on the server, in metres; 0 when it relays no voice |
+| `sixm_client_send_voice(client, audio, length)` | Send one frame of encoded audio (up to 1024 bytes) as the local player's voice |
+
+The library carries voice frames and nothing more: recording, encoding, decoding and playing are the host's
+work, and every client of a server must use the same encoding. The functions and the callback are tested from
+Rust with made-up bytes. No host that records or plays sound exists.
 
 ## Vehicles
 

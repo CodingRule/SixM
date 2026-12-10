@@ -1245,6 +1245,7 @@ version = "0.4.0"
 dependencies = [
  "serde_json",
  "sixm-client",
+ "sixm-protocol",
  "sixm-server",
  "tokio",
 ]

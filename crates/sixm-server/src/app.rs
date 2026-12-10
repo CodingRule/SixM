@@ -132,6 +132,9 @@ impl App {
                 if let Some(v) = s.entity_reach {
                     server_options.entity_reach = v;
                 }
+                if let Some(v) = s.voice_range {
+                    server_options.voice_range = v;
+                }
                 if let Some(v) = s.trusted_proxies {
                     server_options.trusted_proxies = v;
                 }

@@ -203,7 +203,14 @@ pub struct SixmCallbacks {
     pub seated: Option<SixmSeatedFn>,
     /// A seat request was refused, with why.
     pub seat_refused: Option<SixmSeatRefusedFn>,
+    /// One frame of another player's voice. Null: voice is not played.
+    pub voice: Option<SixmVoiceFn>,
 }
+
+/// `audio` holds `length` bytes of encoded audio from player `from`, valid
+/// only during the call. `seq` counts that player's frames and wraps.
+pub type SixmVoiceFn =
+    unsafe extern "C" fn(user: *mut c_void, from: u16, seq: u16, audio: *const u8, length: usize);
 
 /// The size of `SixmCallbacks` as ABI 2 first had it: the smallest accepted.
 const CALLBACKS_V2_SIZE: usize = std::mem::offset_of!(SixmCallbacks, vehicle_owned);
@@ -316,6 +323,13 @@ impl ClientListener for Shared {
             let reason = c_text(reason);
             // SAFETY: as in `log`.
             unsafe { refused(self.callbacks.user, vehicle, seat, reason.as_ptr()) };
+        }
+    }
+
+    fn voice(&self, from: u16, seq: u16, audio: &[u8]) {
+        if let Some(voice) = self.callbacks.voice {
+            // SAFETY: as in `log`; the slice outlives the call.
+            unsafe { voice(self.callbacks.user, from, seq, audio.as_ptr(), audio.len()) };
         }
     }
 
@@ -473,6 +487,7 @@ pub unsafe extern "C" fn sixm_client_create(
             vehicle_disowned: None,
             seated: None,
             seat_refused: None,
+            voice: None,
         };
         if let Some(given) = callbacks {
             // A host built before the newer callbacks passes a smaller struct:
@@ -638,6 +653,50 @@ pub unsafe extern "C" fn sixm_client_ping(client: *const SixmClient) -> i32 {
     unsafe { handle(client) }
         .and_then(|c| c.shared.client())
         .map_or(-1, |c| c.ping())
+}
+
+/// How far voices carry on the server, in metres; 0 while not connected and
+/// when the server relays no voice.
+///
+/// # Safety
+/// `client` is null or a live pointer from `sixm_client_create`.
+#[no_mangle]
+pub unsafe extern "C" fn sixm_client_voice_range(client: *const SixmClient) -> f32 {
+    // SAFETY: guaranteed by the caller.
+    unsafe { handle(client) }
+        .and_then(|c| c.shared.client())
+        .and_then(|c| c.voice_range())
+        .unwrap_or(0.0)
+}
+
+/// Send `length` bytes of encoded audio as the local player's voice. The
+/// server passes them to the players within voice range, unchanged.
+/// `SIXM_E_INVALID_ARG` for no audio or more than 1024 bytes;
+/// `SIXM_E_NOT_CONNECTED` also when the server relays no voice.
+///
+/// # Safety
+/// `client` as above; `audio` is null or points at `length` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sixm_client_send_voice(
+    client: *mut SixmClient,
+    audio: *const u8,
+    length: usize,
+) -> c_int {
+    guarded(SIXM_E_INTERNAL, || {
+        // SAFETY: guaranteed by the caller.
+        let Some(handle) = (unsafe { handle(client) }) else {
+            return SIXM_E_INVALID_ARG;
+        };
+        if audio.is_null() || length == 0 || length > sixm_protocol::MAX_VOICE_PAYLOAD {
+            return SIXM_E_INVALID_ARG;
+        }
+        // SAFETY: `audio` points at `length` readable bytes per the contract.
+        let audio = unsafe { std::slice::from_raw_parts(audio, length) };
+        match handle.shared.client() {
+            Some(client) if client.send_voice(audio) => SIXM_OK,
+            _ => SIXM_E_NOT_CONNECTED,
+        }
+    })
 }
 
 /// Tell the client where the local player is. It is sent on the next tick,

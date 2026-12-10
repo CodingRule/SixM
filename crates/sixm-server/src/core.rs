@@ -54,6 +54,9 @@ const SNAPSHOT_BACKLOG_LIMIT: usize = 1024 * 1024;
 /// A client that lets this much pile up is not reading at all: drop it.
 const SEND_BACKLOG_LIMIT: usize = 16 * 1024 * 1024;
 /// How long a connection the server cuts off may take to flush what was already queued for it.
+/// Voice frames a player may send per second (a 20 ms codec frame makes 50), and in a burst.
+const VOICE_RATE: f64 = 60.0;
+const VOICE_BURST: f64 = 120.0;
 const FLUSH_GRACE: Duration = Duration::from_millis(250);
 
 type WsStream = WebSocketStream<TokioIo<Upgraded>>;
@@ -79,6 +82,8 @@ pub struct ServerOptions {
     pub tick_rate: u32,
     /// Players further apart than this do not see each other; `<= 0` means unlimited.
     pub stream_distance: f32,
+    /// How far a player's voice carries, in metres; `<= 0` turns voice off.
+    pub voice_range: f32,
     /// Proxies whose `X-Forwarded-For` is believed, by address.
     pub trusted_proxies: Vec<std::net::IpAddr>,
     /// Version string shown in `/info.json` and on the status page.
@@ -130,6 +135,7 @@ impl Default for ServerOptions {
             max_players: 32,
             tick_rate: 20,
             stream_distance: 500.0,
+            voice_range: 15.0,
             trusted_proxies: Vec::new(),
             build: env!("CARGO_PKG_VERSION").to_string(),
             tags: Vec::new(),
@@ -242,6 +248,9 @@ impl Server {
         if options.stream_distance.is_nan() {
             return Err("streamDistance must be a number".to_string());
         }
+        if options.voice_range.is_nan() {
+            return Err("voiceRange must be a number".to_string());
+        }
         let limits = Limits::from_options(&options);
         let bans = match &options.ban_file {
             Some(path) => Bans::load(path)?,
@@ -258,6 +267,7 @@ impl Server {
                 max_players: options.max_players,
                 tick_rate: options.tick_rate,
                 stream_distance: options.stream_distance,
+                voice_range: options.voice_range,
                 trusted_proxies: options.trusted_proxies,
                 build: options.build,
                 tags: options.tags,
@@ -669,6 +679,27 @@ impl Server {
         self.inner.bans.borrow().all()
     }
 
+    /// Stop (or resume) relaying a player's voice to the others.
+    /// Returns false when there is no such player.
+    pub fn set_voice_muted(&self, id: u16, muted: bool) -> bool {
+        let mut st = self.inner.state.borrow_mut();
+        st.players
+            .get_mut(&id)
+            .map(|p| p.voice_muted = muted)
+            .is_some()
+    }
+
+    /// Whether a script muted this player's voice; false when there is no such player.
+    pub fn is_voice_muted(&self, id: u16) -> bool {
+        let st = self.inner.state.borrow();
+        st.players.get(&id).is_some_and(|p| p.voice_muted)
+    }
+
+    /// How far a player's voice carries, in metres; `<= 0` when voice is off.
+    pub fn voice_range(&self) -> f32 {
+        self.inner.voice_range
+    }
+
     /// The client scripts sent as `resources` in every later WELCOME.
     pub fn set_client_resources(&self, resources: Vec<ClientResource>) {
         self.inner.state.borrow_mut().client_resources = resources;
@@ -896,6 +927,9 @@ struct Player {
     baseline: Baseline,
     event_bucket: TokenBucket,
     state_bucket: TokenBucket,
+    voice_bucket: TokenBucket,
+    /// Set by the server's scripts: this player's voice is relayed to nobody.
+    voice_muted: bool,
     /// Shared entity reports: a few per owned entity per tick.
     entity_bucket: TokenBucket,
 }
@@ -1016,6 +1050,7 @@ struct Inner {
     max_players: u32,
     tick_rate: u32,
     stream_distance: f32,
+    voice_range: f32,
     trusted_proxies: Vec<std::net::IpAddr>,
     build: String,
     tags: Vec<String>,
@@ -1650,6 +1685,7 @@ impl Inner {
                         None if data.first() == Some(&bin::ENTITY_STATE) => {
                             self.on_entity_state(id, data)
                         }
+                        None if data.first() == Some(&bin::VOICE) => self.on_voice(id, data),
                         None => self.on_state(id, data),
                     }
                 }
@@ -1772,6 +1808,7 @@ impl Inner {
                         })
                         .collect(),
                     resources: st.client_resources.clone(),
+                    voice_range: (self.voice_range > 0.0).then_some(self.voice_range),
                 };
                 let now = Instant::now();
                 let player = Player {
@@ -1791,6 +1828,8 @@ impl Inner {
                     baseline: Baseline::default(),
                     event_bucket: TokenBucket::new(self.limits.event_rate, self.limits.event_burst),
                     state_bucket: TokenBucket::new(self.limits.state_rate, self.limits.state_rate),
+                    voice_bucket: TokenBucket::new(VOICE_RATE, VOICE_BURST),
+                    voice_muted: false,
                     entity_bucket: TokenBucket::new(
                         f64::from(self.tick_rate) * 16.0,
                         f64::from(self.tick_rate) * 16.0,
@@ -1954,6 +1993,54 @@ impl Inner {
             }
         }
         self.strike(id, "bad state frame");
+    }
+
+    /// Relay one frame of a player's voice to the players within voice range.
+    /// The audio is passed on as sent; the server never decodes it.
+    fn on_voice(&self, id: u16, data: &[u8]) {
+        if self.voice_range <= 0.0 {
+            return; // voice is off: a client that sends anyway is ignored
+        }
+        let frame = {
+            let mut st = self.state.borrow_mut();
+            let Some(p) = st.players.get_mut(&id) else {
+                return;
+            };
+            if !p.voice_bucket.take() {
+                return; // flooding: drop silently
+            }
+            match sixm_protocol::decode_voice(data) {
+                // Without a position the speaker is not "anywhere", so nobody is in range.
+                Some(_) if p.voice_muted || !p.has_state => return,
+                Some((seq, payload)) => sixm_protocol::encode_voice_from(id, seq, payload),
+                None => None,
+            }
+        };
+        let Some(frame) = frame else {
+            return self.strike(id, "bad voice frame");
+        };
+        let frame = Bytes::from(frame);
+        let st = self.state.borrow();
+        let Some(me) = st.players.get(&id).map(|p| p.state) else {
+            return;
+        };
+        let max_sq = f64::from(self.voice_range) * f64::from(self.voice_range);
+        for other in st.players.values() {
+            if other.id == id || !other.has_state {
+                continue;
+            }
+            let (dx, dy, dz) = (
+                f64::from(other.state.x) - f64::from(me.x),
+                f64::from(other.state.y) - f64::from(me.y),
+                f64::from(other.state.z) - f64::from(me.z),
+            );
+            // Voice is worth nothing late: a listener who is not keeping up misses frames.
+            if dx * dx + dy * dy + dz * dz <= max_sq
+                && other.conn.queued.get() <= SNAPSHOT_BACKLOG_LIMIT
+            {
+                let _ = other.conn.enqueue(Message::Binary(frame.clone()));
+            }
+        }
     }
 
     // ------------------------------------------------------ heartbeat and tick
