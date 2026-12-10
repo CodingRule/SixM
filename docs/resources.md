@@ -65,8 +65,22 @@ refused. On each side the shared scripts run first, then that side's scripts, ea
 scripts of one resource on one side share the same globals. If a listed file is missing, the resource does not
 start.
 
-`dependency 'chat'` and `dependencies { ... }` are accepted so a manifest can record what it needs, but the server
-does not check or order anything by them yet. Use the `ensure` order in `server.cfg`.
+### Dependencies
+
+`dependency 'core'` or `dependencies { 'core', 'bank' }` names the resources this one needs, for example the ones
+whose exports it calls:
+
+- **Starting** a resource starts what it needs first, in the order listed, even when `server.cfg` does not
+  `ensure` them. If one of them is missing or does not start, this resource does not start either, and the log
+  says which one; the dependencies that did start keep running. Dependencies that go round in a circle (`a` needs `b`, `b` needs `a`) are refused, and none of
+  them starts.
+- **Stopping** a resource first stops the running resources that need it, directly or through another, the last
+  started first.
+- **Restarting** a resource (`restart`, `ensure`) stops those too, and starts them again once it is back.
+- Clients run client scripts in start order, so a resource's dependencies run before it there too.
+
+A dependency is a resource name and nothing else: there are no version ranges, and names that are not resource
+folders are not found.
 
 A resource with several files:
 
