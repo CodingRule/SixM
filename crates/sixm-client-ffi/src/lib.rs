@@ -19,7 +19,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 
 use serde_json::Value as Json;
-use sixm_client::{Client, ClientListener, ClientOptions, EntityState, GameBridge};
+use sixm_client::{Client, ClientListener, ClientOptions, EntityState, GameBridge, SharedEntity};
 
 /// Version of this interface. It changes when a struct or a function changes
 /// incompatibly; additions do not change it.
@@ -31,6 +31,8 @@ pub const SIXM_E_NOT_CONNECTED: c_int = -2;
 /// The function was called from inside a callback that does not allow it.
 pub const SIXM_E_BUSY: c_int = -3;
 pub const SIXM_E_INTERNAL: c_int = -4;
+/// The vehicle is not this client's to move: the server gave it to someone else.
+pub const SIXM_E_NOT_OWNED: c_int = -5;
 
 pub const SIXM_STATUS_CONNECTING: c_int = 0;
 pub const SIXM_STATUS_CONNECTED: c_int = 1;
@@ -66,13 +68,101 @@ pub struct SixmPlayer {
     pub id: u16,
     /// 1 when the player is in streaming range and `state` is meaningful.
     pub streamed: u8,
-    pub reserved: [u8; 5],
+    /// The seat in `vehicle`; `0` is the driver's.
+    pub seat: u8,
+    /// The vehicle the player sits in, `0` for none.
+    pub vehicle: u16,
+    pub reserved: [u8; 2],
     pub state: SixmEntityState,
     /// NUL-terminated UTF-8, cut to fit.
     pub name: [c_char; 64],
 }
 
+/// The state of a shared vehicle. Mirrors the wire format.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SixmVehicleState {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    /// Degrees.
+    pub yaw: f32,
+    pub pitch: f32,
+    pub roll: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub vz: f32,
+    /// Angular velocity, degrees per second.
+    pub wx: f32,
+    pub wy: f32,
+    pub wz: f32,
+    /// The player who simulates it, `0` for the server.
+    pub owner: u16,
+    pub flags: u16,
+    pub reserved: u32,
+    /// 64-bit model key, 0 when unknown.
+    pub model: u64,
+}
+
+impl SixmVehicleState {
+    fn from_shared(e: &SharedEntity) -> SixmVehicleState {
+        SixmVehicleState {
+            x: e.x,
+            y: e.y,
+            z: e.z,
+            yaw: e.yaw,
+            pitch: e.pitch,
+            roll: e.roll,
+            vx: e.vx,
+            vy: e.vy,
+            vz: e.vz,
+            wx: e.wx,
+            wy: e.wy,
+            wz: e.wz,
+            owner: e.owner,
+            flags: e.flags,
+            reserved: 0,
+            model: e.model,
+        }
+    }
+
+    fn to_shared(self) -> SharedEntity {
+        SharedEntity {
+            x: self.x,
+            y: self.y,
+            z: self.z,
+            yaw: self.yaw,
+            pitch: self.pitch,
+            roll: self.roll,
+            vx: self.vx,
+            vy: self.vy,
+            vz: self.vz,
+            wx: self.wx,
+            wy: self.wy,
+            wz: self.wz,
+            model: self.model,
+            owner: self.owner,
+            flags: self.flags,
+        }
+    }
+}
+
+/// A shared vehicle in streaming range.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SixmVehicle {
+    pub id: u16,
+    /// 1 when this client owns it: the host simulates it and reports it.
+    pub owned: u8,
+    pub reserved: [u8; 5],
+    pub state: SixmVehicleState,
+}
+
 pub type SixmLogFn = unsafe extern "C" fn(user: *mut c_void, line: *const c_char);
+pub type SixmVehicleFn = unsafe extern "C" fn(user: *mut c_void, id: u16);
+pub type SixmSeatedFn = unsafe extern "C" fn(user: *mut c_void, vehicle: u16, seat: u8);
+pub type SixmSeatRefusedFn =
+    unsafe extern "C" fn(user: *mut c_void, vehicle: u16, seat: u8, reason: *const c_char);
 pub type SixmJoinedFn = unsafe extern "C" fn(user: *mut c_void, id: u16, name: *const c_char);
 pub type SixmLeftFn =
     unsafe extern "C" fn(user: *mut c_void, id: u16, name: *const c_char, reason: *const c_char);
@@ -102,7 +192,21 @@ pub struct SixmCallbacks {
     pub native_exists: Option<SixmNativeExistsFn>,
     /// Null means no game is attached: scripts that call natives get an error.
     pub native_invoke: Option<SixmNativeInvokeFn>,
+    // Added after ABI 2 began; a host built without them passes a smaller
+    // `struct_size` and they stay null.
+    /// The host now simulates vehicle `id` and reports it with
+    /// `sixm_client_set_vehicle_state`, from the state `sixm_client_vehicles` gives.
+    pub vehicle_owned: Option<SixmVehicleFn>,
+    /// The host no longer simulates vehicle `id`.
+    pub vehicle_disowned: Option<SixmVehicleFn>,
+    /// The local player sits in `seat` of `vehicle` now (`vehicle` 0: nowhere).
+    pub seated: Option<SixmSeatedFn>,
+    /// A seat request was refused, with why.
+    pub seat_refused: Option<SixmSeatRefusedFn>,
 }
+
+/// The size of `SixmCallbacks` as ABI 2 first had it: the smallest accepted.
+const CALLBACKS_V2_SIZE: usize = std::mem::offset_of!(SixmCallbacks, vehicle_owned);
 
 #[repr(C)]
 pub struct SixmOptions {
@@ -183,6 +287,35 @@ impl ClientListener for Shared {
             let (name, reason) = (c_text(name), c_text(reason));
             // SAFETY: as in `log`.
             unsafe { left(self.callbacks.user, id, name.as_ptr(), reason.as_ptr()) };
+        }
+    }
+
+    fn entity_owned(&self, id: u16) {
+        if let Some(owned) = self.callbacks.vehicle_owned {
+            // SAFETY: as in `log`.
+            unsafe { owned(self.callbacks.user, id) };
+        }
+    }
+
+    fn entity_disowned(&self, id: u16) {
+        if let Some(disowned) = self.callbacks.vehicle_disowned {
+            // SAFETY: as in `log`.
+            unsafe { disowned(self.callbacks.user, id) };
+        }
+    }
+
+    fn seated(&self, vehicle: u16, seat: u8) {
+        if let Some(seated) = self.callbacks.seated {
+            // SAFETY: as in `log`.
+            unsafe { seated(self.callbacks.user, vehicle, seat) };
+        }
+    }
+
+    fn seat_refused(&self, vehicle: u16, seat: u8, reason: &str) {
+        if let Some(refused) = self.callbacks.seat_refused {
+            let reason = c_text(reason);
+            // SAFETY: as in `log`.
+            unsafe { refused(self.callbacks.user, vehicle, seat, reason.as_ptr()) };
         }
     }
 
@@ -323,12 +456,11 @@ pub unsafe extern "C" fn sixm_client_create(
             return std::ptr::null_mut();
         };
         if (options.struct_size as usize) < std::mem::size_of::<SixmOptions>()
-            || callbacks
-                .is_some_and(|c| (c.struct_size as usize) < std::mem::size_of::<SixmCallbacks>())
+            || callbacks.is_some_and(|c| (c.struct_size as usize) < CALLBACKS_V2_SIZE)
         {
             return std::ptr::null_mut();
         }
-        let callbacks = callbacks.copied().unwrap_or(SixmCallbacks {
+        let mut full = SixmCallbacks {
             struct_size: std::mem::size_of::<SixmCallbacks>() as u32,
             user: std::ptr::null_mut(),
             log: None,
@@ -337,7 +469,27 @@ pub unsafe extern "C" fn sixm_client_create(
             disconnected: None,
             native_exists: None,
             native_invoke: None,
-        });
+            vehicle_owned: None,
+            vehicle_disowned: None,
+            seated: None,
+            seat_refused: None,
+        };
+        if let Some(given) = callbacks {
+            // A host built before the newer callbacks passes a smaller struct:
+            // copy what it has, and leave the rest null.
+            let size = (given.struct_size as usize).min(std::mem::size_of::<SixmCallbacks>());
+            // SAFETY: the host's struct is `struct_size` bytes long, and `full`
+            // is at least `size`; every field is a pointer or an integer, so a
+            // prefix of one is a valid prefix of the other.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    (given as *const SixmCallbacks).cast::<u8>(),
+                    (&mut full as *mut SixmCallbacks).cast::<u8>(),
+                    size,
+                );
+            }
+        }
+        let callbacks = full;
 
         let defaults = ClientOptions::default();
         // SAFETY: the strings are NUL-terminated per the contract.
@@ -515,6 +667,8 @@ pub unsafe extern "C" fn sixm_client_set_state(
         vz: state.vz,
         model: state.model,
         flags: state.flags as u16,
+        // The seat is the server's to give: see sixm_client_enter_vehicle.
+        ..EntityState::default()
     };
     if !state.is_sane() {
         return SIXM_E_INVALID_ARG;
@@ -554,7 +708,9 @@ pub unsafe extern "C" fn sixm_client_players(
             let entry = SixmPlayer {
                 id: player.id,
                 streamed: u8::from(player.state.is_some()),
-                reserved: [0; 5],
+                seat: state.seat,
+                vehicle: state.vehicle,
+                reserved: [0; 2],
                 state: SixmEntityState {
                     x: state.x,
                     y: state.y,
@@ -573,6 +729,145 @@ pub unsafe extern "C" fn sixm_client_players(
         }
     }
     players.len()
+}
+
+/// Copy up to `capacity` vehicles in streaming range to `out`; returns how
+/// many there are. The ones this client owns have `owned` set: their state
+/// is the host's own, as last set.
+///
+/// # Safety
+/// `client` as above; `out` is null or valid for `capacity` entries.
+#[no_mangle]
+pub unsafe extern "C" fn sixm_client_vehicles(
+    client: *const SixmClient,
+    out: *mut SixmVehicle,
+    capacity: usize,
+) -> usize {
+    // SAFETY: guaranteed by the caller.
+    let Some(connection) = unsafe { handle(client) }.and_then(|c| c.shared.client()) else {
+        return 0;
+    };
+    let vehicles = connection.entities();
+    if !out.is_null() {
+        for (index, (id, state)) in vehicles.iter().take(capacity).enumerate() {
+            let entry = SixmVehicle {
+                id: *id,
+                owned: u8::from(connection.owns(*id)),
+                reserved: [0; 5],
+                state: SixmVehicleState::from_shared(state),
+            };
+            // SAFETY: `index < capacity` and `out` holds `capacity` entries.
+            unsafe { out.add(index).write(entry) };
+        }
+    }
+    vehicles.len()
+}
+
+/// Set the state of a vehicle this client owns, as the game simulates it.
+/// Sent on the next tick. `SIXM_E_NOT_OWNED` when the server has not given
+/// it to this client (or not yet sent the state to start from);
+/// `SIXM_E_INVALID_ARG` for a state holding NaN or infinity. `owner` is
+/// ignored.
+///
+/// # Safety
+/// `client` as above; `state` is null or valid.
+#[no_mangle]
+pub unsafe extern "C" fn sixm_client_set_vehicle_state(
+    client: *mut SixmClient,
+    id: u16,
+    state: *const SixmVehicleState,
+) -> c_int {
+    // SAFETY: guaranteed by the caller.
+    let (Some(client), Some(state)) = (unsafe { handle(client) }, unsafe { state.as_ref() }) else {
+        return SIXM_E_INVALID_ARG;
+    };
+    let Some(connection) = client.shared.client() else {
+        return SIXM_E_NOT_CONNECTED;
+    };
+    let shared = state.to_shared();
+    if !shared.is_sane() {
+        return SIXM_E_INVALID_ARG;
+    }
+    if !connection.owns(id) {
+        return SIXM_E_NOT_OWNED;
+    }
+    if connection.set_entity_state(id, shared) {
+        SIXM_OK
+    } else {
+        SIXM_E_NOT_OWNED
+    }
+}
+
+/// Ask the server for `seat` of `vehicle` (`0` is the driver's). The answer
+/// comes to the `seated` or `seat_refused` callback.
+///
+/// # Safety
+/// `client` as above.
+#[no_mangle]
+pub unsafe extern "C" fn sixm_client_enter_vehicle(
+    client: *mut SixmClient,
+    vehicle: u16,
+    seat: u8,
+) -> c_int {
+    // SAFETY: guaranteed by the caller.
+    let Some(client) = (unsafe { handle(client) }) else {
+        return SIXM_E_INVALID_ARG;
+    };
+    let Some(connection) = client.shared.client() else {
+        return SIXM_E_NOT_CONNECTED;
+    };
+    if vehicle == 0 {
+        return SIXM_E_INVALID_ARG;
+    }
+    connection.enter_vehicle(vehicle, seat);
+    SIXM_OK
+}
+
+/// Ask the server to get the local player out of their vehicle.
+///
+/// # Safety
+/// `client` as above.
+#[no_mangle]
+pub unsafe extern "C" fn sixm_client_leave_vehicle(client: *mut SixmClient) -> c_int {
+    // SAFETY: guaranteed by the caller.
+    let Some(client) = (unsafe { handle(client) }) else {
+        return SIXM_E_INVALID_ARG;
+    };
+    let Some(connection) = client.shared.client() else {
+        return SIXM_E_NOT_CONNECTED;
+    };
+    connection.leave_vehicle();
+    SIXM_OK
+}
+
+/// Where the local player sits: 1 and the vehicle and seat written to the
+/// pointers that are not null, or 0 when in no vehicle.
+///
+/// # Safety
+/// `client` as above; `vehicle` and `seat` are null or valid.
+#[no_mangle]
+pub unsafe extern "C" fn sixm_client_seat(
+    client: *const SixmClient,
+    vehicle: *mut u16,
+    seat: *mut u8,
+) -> c_int {
+    // SAFETY: guaranteed by the caller.
+    let Some(connection) = unsafe { handle(client) }.and_then(|c| c.shared.client()) else {
+        return 0;
+    };
+    let Some((v, s)) = connection.seat() else {
+        return 0;
+    };
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        if let Some(out) = vehicle.as_mut() {
+            *out = v;
+        }
+        if let Some(out) = seat.as_mut() {
+            *out = s;
+        }
+    }
+    1
 }
 
 /// Shared body of the two event functions.

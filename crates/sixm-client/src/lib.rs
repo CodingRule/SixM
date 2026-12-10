@@ -17,7 +17,8 @@ use sixm_lua::mlua::{self, Lua, Value, Variadic};
 use sixm_lua::{lua_to_json, Host, LuaRuntime, Side};
 use sixm_protocol::command::split_command;
 use sixm_protocol::{
-    decode_snapshot, encode_state, sanitize_name, Baseline, ClientResource, Msg, COMMAND_EVENT,
+    decode_snapshot, encode_entity_state, encode_state, sanitize_name, Baseline, ClientResource,
+    Msg, COMMAND_EVENT,
 };
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
@@ -25,7 +26,7 @@ use tokio_tungstenite::tungstenite::Message;
 pub mod game;
 
 pub use game::GameBridge;
-pub use sixm_protocol::{flags, EntityState, DEFAULT_PORT, PROTOCOL_VERSION};
+pub use sixm_protocol::{flags, EntityState, SharedEntity, DEFAULT_PORT, PROTOCOL_VERSION};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -73,7 +74,34 @@ pub trait ClientListener {
     fn tick(&self, _client: &Client) {}
     /// The connection ended, for whatever reason.
     fn disconnected(&self, _reason: &str) {}
+    /// The server made this client the owner of shared entity `id`: from now
+    /// on it simulates it and reports it with [`Client::set_entity_state`].
+    fn entity_owned(&self, _id: u16) {}
+    /// This client no longer owns shared entity `id`.
+    fn entity_disowned(&self, _id: u16) {}
+    /// The server put this player in `seat` of `vehicle`, or out of any
+    /// vehicle (`vehicle` 0).
+    fn seated(&self, _vehicle: u16, _seat: u8) {}
+    /// A request for a seat was refused, with why.
+    fn seat_refused(&self, _vehicle: u16, _seat: u8, _reason: &str) {}
 }
+
+/// A shared entity this client owns.
+struct Owned {
+    /// The epoch the server gave with `own`; every report carries it.
+    epoch: u16,
+    /// Its state as this client simulates it; `None` until the next snapshot
+    /// gives the one to start from.
+    state: Option<SharedEntity>,
+    /// Changed since the last report.
+    dirty: bool,
+    /// When it was last reported.
+    sent: Option<Instant>,
+}
+
+/// An owned entity that has not changed is still reported this often, so the
+/// server knows its owner is there.
+const OWNED_REPORT_EVERY: Duration = Duration::from_secs(1);
 
 /// Another player, as this client knows them.
 #[derive(Clone, Debug, PartialEq)]
@@ -97,6 +125,12 @@ struct Inner {
     snapshot_bytes: Cell<u64>,
     /// The last snapshot decoded: the next one is written against it.
     baseline: RefCell<Baseline>,
+    /// Shared entities (vehicles) in streaming range, by entity id.
+    entities: RefCell<BTreeMap<u16, SharedEntity>>,
+    /// The shared entities this client owns, by entity id.
+    owned: RefCell<BTreeMap<u16, Owned>>,
+    /// The vehicle and seat the server gave this player; vehicle 0: none.
+    seat: Cell<(u16, u8)>,
     state: Cell<EntityState>,
     dirty: Cell<bool>,
     seq: Cell<u32>,
@@ -193,7 +227,10 @@ impl Client {
             tick_rate: Cell::new(20),
             ping: Cell::new(-1),
             snapshot_bytes: Cell::new(0),
-            baseline: RefCell::new(Baseline::new()),
+            baseline: RefCell::new(Baseline::default()),
+            entities: RefCell::new(BTreeMap::new()),
+            owned: RefCell::new(BTreeMap::new()),
+            seat: Cell::new((0, 0)),
             state: Cell::new(EntityState::default()),
             dirty: Cell::new(true),
             seq: Cell::new(0),
@@ -308,6 +345,95 @@ impl Client {
     /// players costs this client.
     pub fn snapshot_bytes(&self) -> u64 {
         self.inner.snapshot_bytes.get()
+    }
+
+    /// The shared entities (vehicles) in streaming range, by entity id.
+    pub fn entities(&self) -> Vec<(u16, SharedEntity)> {
+        self.inner
+            .entities
+            .borrow()
+            .iter()
+            .map(|(id, e)| (*id, *e))
+            .collect()
+    }
+
+    /// One shared entity in streaming range.
+    pub fn entity(&self, id: u16) -> Option<SharedEntity> {
+        self.inner.entities.borrow().get(&id).copied()
+    }
+
+    /// Asks the server for `seat` of `vehicle` (0 is the driver's). The answer
+    /// comes as [`ClientListener::seated`] or [`ClientListener::seat_refused`].
+    pub fn enter_vehicle(&self, vehicle: u16, seat: u8) {
+        if vehicle != 0 {
+            let msg = Msg::Seat { vehicle, seat };
+            let _ = self.inner.outgoing.send(Message::text(msg.encode()));
+        }
+    }
+
+    /// Asks the server to get this player out of their vehicle.
+    pub fn leave_vehicle(&self) {
+        let msg = Msg::Seat {
+            vehicle: 0,
+            seat: 0,
+        };
+        let _ = self.inner.outgoing.send(Message::text(msg.encode()));
+    }
+
+    /// The vehicle and seat the server gave this player, if any.
+    pub fn seat(&self) -> Option<(u16, u8)> {
+        let (vehicle, seat) = self.inner.seat.get();
+        (vehicle != 0).then_some((vehicle, seat))
+    }
+
+    /// Whether this client owns (simulates) shared entity `id`.
+    pub fn owns(&self, id: u16) -> bool {
+        self.inner.owned.borrow().contains_key(&id)
+    }
+
+    /// The shared entities this client owns.
+    pub fn owned_entities(&self) -> Vec<u16> {
+        self.inner.owned.borrow().keys().copied().collect()
+    }
+
+    /// Sets the state of a shared entity this client owns; it is reported on
+    /// the next tick. False when this client does not own it, has not had
+    /// its starting state yet, or a number is not finite.
+    pub fn set_entity_state(&self, id: u16, state: SharedEntity) -> bool {
+        let mut owned = self.inner.owned.borrow_mut();
+        let Some(o) = owned.get_mut(&id) else {
+            return false;
+        };
+        if o.state.is_none() || !state.is_sane() {
+            return false;
+        }
+        let state = SharedEntity {
+            owner: self.inner.id.get(),
+            ..state
+        };
+        o.state = Some(state);
+        o.dirty = true;
+        if let Some(shown) = self.inner.entities.borrow_mut().get_mut(&id) {
+            *shown = state;
+        }
+        true
+    }
+
+    /// Reports the owned entities that changed, and the others once a second.
+    fn report_owned(&self) {
+        let now = Instant::now();
+        for (id, o) in self.inner.owned.borrow_mut().iter_mut() {
+            let Some(state) = o.state else { continue };
+            let due = o
+                .sent
+                .map_or(true, |at| now.duration_since(at) >= OWNED_REPORT_EVERY);
+            if o.dirty || due {
+                let frame = encode_entity_state(*id, o.epoch, &state);
+                let _ = self.inner.outgoing.send(Message::binary(frame));
+                o.dirty = false;
+                o.sent = Some(now);
+            }
+        }
     }
 
     pub fn state(&self) -> EntityState {
@@ -496,6 +622,45 @@ impl Client {
                     reason
                 });
             }
+            Msg::Own { id, epoch } => {
+                // Also a fresh start after a script moved it: the next snapshot has the state.
+                inner.owned.borrow_mut().insert(
+                    id,
+                    Owned {
+                        epoch,
+                        state: None,
+                        dirty: true,
+                        sent: None,
+                    },
+                );
+                inner.listener.entity_owned(id);
+            }
+            Msg::Seated { vehicle, seat } => {
+                let (before, _) = inner.seat.replace((vehicle, seat));
+                inner.listener.seated(vehicle, seat);
+                if before != 0 && before != vehicle {
+                    self.trigger_event("leftVehicle", &[Json::from(before)], 0, false);
+                }
+                if vehicle != 0 {
+                    let args = [Json::from(vehicle), Json::from(seat)];
+                    self.trigger_event("enteredVehicle", &args, 0, false);
+                }
+            }
+            Msg::SeatRefused {
+                vehicle,
+                seat,
+                reason,
+            } => {
+                inner.listener.seat_refused(vehicle, seat, &reason);
+                let args = [Json::from(vehicle), Json::from(seat), Json::from(reason)];
+                self.trigger_event("seatRefused", &args, 0, false);
+            }
+            Msg::Disown { id } => {
+                let was_owned = inner.owned.borrow_mut().remove(&id).is_some();
+                if was_owned {
+                    inner.listener.entity_disowned(id);
+                }
+            }
             _ => {}
         }
     }
@@ -504,10 +669,23 @@ impl Client {
         let counted = &self.inner.snapshot_bytes;
         counted.set(counted.get() + data.len() as u64);
         let decoded = decode_snapshot(data, &self.inner.baseline.borrow());
-        let Some((_tick, entities)) = decoded else {
+        let Some(snapshot) = decoded else {
             return;
         };
-        *self.inner.baseline.borrow_mut() = entities.iter().copied().collect();
+        *self.inner.baseline.borrow_mut() = snapshot.baseline();
+        // Entities missing from the snapshot are out of range, or gone.
+        let mut entities: BTreeMap<u16, SharedEntity> = snapshot.entities.iter().copied().collect();
+        // What this client owns is what it simulates; an owned entity just
+        // handed over starts from the server's state.
+        for (id, owned) in self.inner.owned.borrow_mut().iter_mut() {
+            match (&owned.state, entities.get_mut(id)) {
+                (Some(mine), Some(shown)) => *shown = *mine,
+                (None, Some(shown)) => owned.state = Some(*shown),
+                _ => {}
+            }
+        }
+        *self.inner.entities.borrow_mut() = entities;
+        let entities = snapshot.players;
         let mut players = self.inner.players.borrow_mut();
         // Anyone missing from the snapshot is out of streaming range.
         for player in players.values_mut() {
@@ -526,6 +704,9 @@ impl Client {
             runtime.tick(now);
         }
         self.inner.listener.tick(self);
+        if self.inner.connected.get() {
+            self.report_owned();
+        }
         if self.inner.dirty.replace(false) && self.inner.connected.get() {
             let seq = self.inner.seq.get().wrapping_add(1);
             self.inner.seq.set(seq);
@@ -771,6 +952,103 @@ fn register_natives(inner: &Rc<Inner>, lua: &Lua) -> mlua::Result<()> {
         .state_of(player_id(&id))
         .is_some()));
     native!("GetPing", |c, _lua, (), ()| Ok(c.ping.get()));
+
+    // Shared entities (vehicles) in streaming range; see docs/vehicles.md.
+    let entity_of = |c: &Inner, id: &Value| -> Option<SharedEntity> {
+        c.entities.borrow().get(&player_id(id)?).copied()
+    };
+    native!("GetAllVehicles", |c, _lua, (), ()| Ok(c
+        .entities
+        .borrow()
+        .keys()
+        .copied()
+        .collect::<Vec<u16>>()));
+    native!("DoesEntityExist", |c, _lua, id, Value| Ok(entity_of(
+        &c, &id
+    )
+    .is_some()));
+    native!("GetEntityCoords", |c, lua, id, Value| {
+        let Some(e) = entity_of(&c, &id) else {
+            return Ok(Value::Nil);
+        };
+        let t = lua.create_table()?;
+        t.set("x", e.x)?;
+        t.set("y", e.y)?;
+        t.set("z", e.z)?;
+        Ok(Value::Table(t))
+    });
+    native!("GetEntityHeading", |c, _lua, id, Value| Ok(entity_of(
+        &c, &id
+    )
+    .map_or(0.0, |e| e.yaw)));
+    native!("GetEntityRotation", |c, lua, id, Value| {
+        let Some(e) = entity_of(&c, &id) else {
+            return Ok(Value::Nil);
+        };
+        let t = lua.create_table()?;
+        t.set("pitch", e.pitch)?;
+        t.set("roll", e.roll)?;
+        t.set("yaw", e.yaw)?;
+        Ok(Value::Table(t))
+    });
+    native!("GetEntityModel", |c, _lua, id, Value| Ok(entity_of(
+        &c, &id
+    )
+    .map_or(0, |e| e.model as i64)));
+    native!("GetEntityOwner", |c, _lua, id, Value| Ok(entity_of(
+        &c, &id
+    )
+    .map(|e| e.owner)));
+    native!("EnterVehicle", |c, _lua, (id, seat), (Value, Option<u8>)| {
+        if let Some(id) = player_id(&id) {
+            Client { inner: c }.enter_vehicle(id, seat.unwrap_or(0));
+        }
+        Ok(())
+    });
+    native!("LeaveVehicle", |c, _lua, (), ()| {
+        Client { inner: c }.leave_vehicle();
+        Ok(())
+    });
+    // The vehicle a player sits in: this one's from the server's answer,
+    // the others' from the snapshots.
+    native!("GetVehiclePlayerIsIn", |c, _lua, id, Value| {
+        let id = player_id(&id);
+        let vehicle = if id == Some(c.id.get()) {
+            c.seat.get().0
+        } else {
+            c.state_of(id).map_or(0, |s| s.vehicle)
+        };
+        Ok((vehicle != 0).then_some(vehicle))
+    });
+    native!("NetworkHasControlOfEntity", |c, _lua, id, Value| Ok(
+        player_id(&id).is_some_and(|id| c.owned.borrow().contains_key(&id))
+    ));
+    // Moving what this client owns; false for anything else.
+    let edit = |c: Rc<Inner>, id: &Value, change: &dyn Fn(&mut SharedEntity)| -> bool {
+        let Some(id) = player_id(id) else {
+            return false;
+        };
+        let Some(mut state) = c.owned.borrow().get(&id).and_then(|o| o.state) else {
+            return false;
+        };
+        change(&mut state);
+        Client { inner: c }.set_entity_state(id, state)
+    };
+    native!(
+        "SetEntityCoords",
+        |c, _lua, (id, x, y, z), (Value, f32, f32, f32)| Ok(
+            edit(c, &id, &|e| (e.x, e.y, e.z) = (x, y, z))
+        )
+    );
+    native!("SetEntityHeading", |c, _lua, (id, yaw), (Value, f32)| Ok(
+        edit(c, &id, &|e| e.yaw = yaw.rem_euclid(360.0))
+    ));
+    native!(
+        "SetEntityVelocity",
+        |c, _lua, (id, x, y, z), (Value, f32, f32, f32)| Ok(edit(c, &id, &|e| (
+            e.vx, e.vy, e.vz
+        ) = (x, y, z)))
+    );
     native!("GetServerName", |c, _lua, (), ()| Ok(c
         .server_name
         .borrow()

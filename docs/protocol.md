@@ -1,6 +1,6 @@
 # Wire protocol
 
-This document describes protocol version **3**, as implemented in
+This document describes protocol version **5**, as implemented in
 [`crates/sixm-protocol/src/lib.rs`](../crates/sixm-protocol/src/lib.rs). That file is the source of truth; if the two
 disagree, the code wins and this page has a bug. The server-side rules (timeouts, rate limits, close codes) are in
 [`crates/sixm-server/src/core.rs`](../crates/sixm-server/src/core.rs).
@@ -41,7 +41,7 @@ JSON, is not an object, has no string `t`, has an unknown `t`, or exceeds `MAX_J
 message.
 
 ```json
-{ "t": "hello", "proto": 3, "name": "Alice", "build": "..." }
+{ "t": "hello", "proto": 5, "name": "Alice", "build": "..." }
 ```
 
 ### Client → server
@@ -51,6 +51,7 @@ message.
 | `hello` | `proto`, `name`, `build` (optional), `token` (optional) | First message. Announces the protocol version and player name |
 | `event` | `name`, `args` (array, optional) | Trigger a net event on the server |
 | `ping` | `ts` (number) | Latency probe. The server echoes `ts` back |
+| `seat` | `vehicle`, `seat` | Sit in `seat` of shared entity `vehicle` (`0` is the driver's), or get out with `vehicle` `0`. Shares the event budget |
 
 The server reads at most 64 characters of `build` and 4096 of `token`. `token` is carried through the handshake but
 nothing uses it yet.
@@ -66,6 +67,10 @@ nothing uses it yet.
 | `pong` | `ts` | Reply to `ping`, echoing `ts` exactly as it was sent |
 | `kick` | `reason` | The player is being removed. The connection is closed after it |
 | `event` | `name`, `args`, `src` | Trigger a net event on the client. `src` is `0`, meaning the server |
+| `own` | `id`, `epoch` | The client now simulates shared entity `id`. It starts from that entity's state in the next snapshot and reports it in `ENTITY_STATE` frames carrying `epoch` |
+| `disown` | `id` | The client no longer simulates shared entity `id` |
+| `seated` | `vehicle`, `seat` | Where this player sits now; `vehicle` `0` means nowhere. Sent after a granted `seat`, when a script seats or unseats the player, and when their vehicle goes away |
+| `seat_refused` | `vehicle`, `seat`, `reason` | A `seat` request was refused: `"no such vehicle"`, `"no such seat"` (seats are 0 to 15), `"too far"` (further than `sv_entityReach`) or `"seat taken"` |
 
 Fields of `welcome`:
 
@@ -89,7 +94,7 @@ refuses a `hello` whose name is empty after sanitising.
 
 1. The client opens the WebSocket and sends `hello` as its first frame. A connection that has not sent it within
    5 seconds is rejected.
-2. The server answers `reject` when the first frame is not a `hello`, `proto` is not `3`, the name is empty after
+2. The server answers `reject` when the first frame is not a `hello`, `proto` is not `5`, the name is empty after
    sanitising, the server is full, or a resource refuses the player in its `playerConnecting` handler. A resource
    may also defer the decision; an unanswered deferral is rejected after 10 seconds.
 3. Otherwise the server answers `welcome`, sends `join` to the other players, and starts including the new player in
@@ -133,6 +138,7 @@ The first byte of a binary frame is its type.
 |---|---|---|---|
 | `1` | `STATE` | client → server | The sending player's own state |
 | `2` | `SNAPSHOT` | server → client | States of the entities relevant to that client |
+| `3` | `ENTITY_STATE` | client → server | The state of a shared entity the sending client owns |
 
 ### EntityState (38 bytes)
 
@@ -213,25 +219,48 @@ previous snapshot sent to the same client:
 | 12 | float32 × 3 | `vx`, `vy`, `vz` | bit 2 (`0x04`) |
 | 8 | uint64 | `model` | bit 3 (`0x08`) |
 | 2 | uint16 | `flags` | bit 4 (`0x10`) |
+| 3 | uint16, uint8 | `vehicle`, `seat`: the vehicle the player sits in (`0`: none) and the seat in it | bit 5 (`0x20`) |
 
 The fields that are present follow the mask in this order. A field that is left out keeps the value the client got
-for that entity in the previous snapshot. So an entity that has not changed is 3 bytes, and a full entry is 41.
+for that entity in the previous snapshot. So an entity that has not changed is 3 bytes, and a full entry is 44.
 
-- An entity that was not in the previous snapshot sent to this client has every bit set (`0x1F`): the client has
+- An entity that was not in the previous snapshot sent to this client has every bit set (`0x3F`): the client has
   nothing to start from.
+- `vehicle` and `seat` are the server's: they come from the seats it gave (`seat` below), never from a `STATE`
+  frame.
 - The baseline is the previous snapshot **sent**: the server does not skip one without keeping its baseline, and a
   WebSocket delivers frames in order, so the client always holds the state the server wrote against. A client
   decodes each snapshot against the full states it decoded from the one before.
 - Fields are compared bit for bit, so a value that changes even slightly is sent, exactly as it is.
 
+After the players come the **shared entities** (vehicles, see [vehicles.md](vehicles.md)): a `uint16` count, M, then
+M entries with the same scheme. Entity ids are their own space: player 3 and entity 3 are different things.
+
+| Size | Type | Field | Present when |
+|---:|---|---|---|
+| 2 | uint16 | `id` (entity id) | Always |
+| 1 | uint8 | `mask` | Always: which fields follow |
+| 12 | float32 × 3 | `x`, `y`, `z` | bit 0 (`0x01`) |
+| 12 | float32 × 3 | `yaw`, `pitch`, `roll`, degrees | bit 1 (`0x02`) |
+| 12 | float32 × 3 | `vx`, `vy`, `vz` | bit 2 (`0x04`) |
+| 12 | float32 × 3 | `wx`, `wy`, `wz`, angular velocity in degrees per second | bit 3 (`0x08`) |
+| 8 | uint64 | `model` | bit 4 (`0x10`) |
+| 2 | uint16 | `owner`: the player who simulates it, `0` for the server | bit 5 (`0x20`) |
+| 2 | uint16 | `flags` | bit 6 (`0x40`) |
+
+A full entity entry (`0x7F`) is 67 bytes. Today every entity is owned by the server and does not move unless a
+script moves it, so after the first snapshot an entity costs 3 bytes a tick.
+
 A snapshot is malformed when it is shorter than 7 bytes, the type byte is not `2`, an entry is cut short, a mask
-has a bit above bit 4, an entry leaves fields out for an id the client has no state for, the same id appears twice,
-a float is not finite, or bytes are left over after the N entries.
+has a bit set that its part does not use, an entry leaves fields out for an id the client has no state for, the
+same id appears twice in one part, a float is not finite, the entities count is missing, or bytes are left over
+after the last entry.
 
 A snapshot holds only the entities relevant to the receiving client:
 
 - It never contains the receiver itself.
 - It contains only players who have sent at least one `STATE` frame.
+- Shared entities are culled by distance like players.
 - The server culls by distance, so players further away than the stream distance are left out. A receiver that has
   not reported a position yet gets no one while culling is on.
 - A player that was in the previous snapshot and is missing from this one has gone out of range (or left); the
@@ -240,14 +269,15 @@ A snapshot holds only the entities relevant to the receiving client:
 
 ### Worked example
 
-The first snapshot with player 3 in it carries every field, 7 + 41 = 48 bytes:
+The first snapshot with player 3 in it, and no shared entity in range, carries every field of the player, then an
+empty entities part: 7 + 44 + 2 = 53 bytes:
 
 ```
 02              type = SNAPSHOT
 2A 00 00 00     tick = 42
 01 00           count = 1
 03 00           id = 3
-1F              mask = every field
+3F              mask = every field
 00 00 C8 42     x = 100.0
 00 00 48 43     y = 200.0
 00 00 F0 41     z = 30.0
@@ -257,9 +287,11 @@ The first snapshot with player 3 in it carries every field, 7 + 41 = 48 bytes:
 00 00 00 00     vz = 0
 00 00 00 00 00 00 00 00     model = 0
 10 00           flags = SPRINTING
+00 00 00        vehicle = 0, seat = 0
+00 00           entities: count = 0
 ```
 
-If player 3 then only moves along x, the next snapshot is 7 + 15 = 22 bytes:
+If player 3 then only moves along x, the next snapshot is 7 + 15 + 2 = 24 bytes:
 
 ```
 02              type = SNAPSHOT
@@ -270,7 +302,32 @@ If player 3 then only moves along x, the next snapshot is 7 + 15 = 22 bytes:
 9A 99 C8 42     x = 100.3
 00 00 48 43     y = 200.0
 00 00 F0 41     z = 30.0
+00 00           entities: count = 0
 ```
+
+### ENTITY_STATE frame (client → server), 63 bytes
+
+Only the owner of a shared entity sends it, when the entity changes and at least once a second.
+
+| Offset | Size | Type | Field | Notes |
+|---:|---:|---|---|---|
+| 0 | 1 | uint8 | type | Always `3` |
+| 1 | 2 | uint16 | `id` | Entity id |
+| 3 | 2 | uint16 | `epoch` | The one the server gave in `own` |
+| 5 | 48 | float32 × 12 | `x` `y` `z`, `yaw` `pitch` `roll`, `vx` `vy` `vz`, `wx` `wy` `wz` | As in a snapshot entry |
+| 53 | 8 | uint64 | `model` | |
+| 61 | 2 | uint16 | `flags` | |
+
+The owner field is not sent: the server knows it. The server:
+
+- **drops the frame without a word** when the entity does not exist, the sender is not its owner, or `epoch` is not
+  the current one: after a handover, frames from the old owner may still be on their way;
+- **refuses it, as a strike,** when the entity moved further than `sv_maxEntitySpeed` allows since its last state
+  (with a metre of slack), or further than the stream distance in one step;
+- treats a frame that is not 63 bytes, or holds a number that is not finite, as malformed.
+
+Who owns what, and when it changes hands, is described in [vehicles.md](vehicles.md#ownership). A new owner that has
+not reported within 2 seconds loses the entity and is not given it again for 10 seconds.
 
 ### What it costs
 

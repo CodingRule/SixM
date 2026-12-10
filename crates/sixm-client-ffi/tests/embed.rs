@@ -40,6 +40,10 @@ RegisterNetEvent('bridge:start')
 AddEventHandler('bridge:start', function()
   TriggerClientEvent('bridge:go', source)
 end)
+RegisterCommand('makecar', function(source)
+  local p = GetPlayerCoords(source)
+  CreateVehicle(42, p.x + 2.0, p.y, p.z, 0.0)
+end, false)
 "#;
 
 /// A server on its own thread. Dropping it stops the server.
@@ -124,6 +128,10 @@ struct Host {
     left: RefCell<Vec<(u16, String)>>,
     disconnected: RefCell<Vec<String>>,
     natives: RefCell<Vec<(u64, Vec<u64>)>>,
+    owned: RefCell<Vec<u16>>,
+    disowned: RefCell<Vec<u16>>,
+    seated: RefCell<Vec<(u16, u8)>>,
+    refused: RefCell<Vec<String>>,
 }
 
 unsafe fn text(pointer: *const c_char) -> String {
@@ -156,6 +164,33 @@ unsafe extern "C" fn on_left(
 unsafe extern "C" fn on_disconnected(user: *mut c_void, reason: *const c_char) {
     (*(user as *const Host))
         .disconnected
+        .borrow_mut()
+        .push(text(reason));
+}
+
+unsafe extern "C" fn on_owned(user: *mut c_void, id: u16) {
+    (*(user as *const Host)).owned.borrow_mut().push(id);
+}
+
+unsafe extern "C" fn on_disowned(user: *mut c_void, id: u16) {
+    (*(user as *const Host)).disowned.borrow_mut().push(id);
+}
+
+unsafe extern "C" fn on_seated(user: *mut c_void, vehicle: u16, seat: u8) {
+    (*(user as *const Host))
+        .seated
+        .borrow_mut()
+        .push((vehicle, seat));
+}
+
+unsafe extern "C" fn on_seat_refused(
+    user: *mut c_void,
+    _vehicle: u16,
+    _seat: u8,
+    reason: *const c_char,
+) {
+    (*(user as *const Host))
+        .refused
         .borrow_mut()
         .push(text(reason));
 }
@@ -197,6 +232,10 @@ fn callbacks(host: &Host, with_game: bool) -> SixmCallbacks {
         disconnected: Some(on_disconnected),
         native_exists: with_game.then_some(native_exists as SixmNativeExistsFn),
         native_invoke: with_game.then_some(native_invoke as SixmNativeInvokeFn),
+        vehicle_owned: Some(on_owned),
+        vehicle_disowned: Some(on_disowned),
+        seated: Some(on_seated),
+        seat_refused: Some(on_seat_refused),
     }
 }
 
@@ -262,6 +301,18 @@ impl Embedded {
         let total = unsafe { sixm_client_players(self.client, out.as_mut_ptr(), out.len()) };
         out.truncate(total);
         out
+    }
+
+    fn vehicles(&self) -> Vec<SixmVehicle> {
+        let mut out = vec![SixmVehicle::default(); 8];
+        let total = unsafe { sixm_client_vehicles(self.client, out.as_mut_ptr(), out.len()) };
+        out.truncate(total);
+        out
+    }
+
+    fn command(&self, line: &str) -> c_int {
+        let line = CString::new(line).unwrap();
+        unsafe { sixm_client_command(self.client, line.as_ptr()) }
     }
 
     fn emit(&self, event: &str, args: &str) -> c_int {
@@ -358,9 +409,13 @@ fn state_goes_out_and_other_players_come_in() {
         SIXM_E_INVALID_ARG
     );
 
-    b.pump_until("Alice to be streamed to Bob", || {
+    // Alice's first state, sent as she connected, may reach Bob before the one
+    // set above: wait for that one, not for her first appearance.
+    b.pump_until("Alice's state to be streamed to Bob", || {
         unsafe { sixm_client_pump(a.client) };
-        b.players().first().is_some_and(|p| p.streamed == 1)
+        b.players()
+            .first()
+            .is_some_and(|p| p.streamed == 1 && p.state == state)
     });
     let seen = b.players();
     assert_eq!(seen.len(), 1);
@@ -478,4 +533,160 @@ fn bad_arguments_are_refused() {
         assert_eq!(sixm_client_ping(std::ptr::null()), -1);
         sixm_client_destroy(std::ptr::null_mut());
     }
+}
+
+#[test]
+fn a_host_drives_the_vehicle_it_owns_and_takes_its_seat() {
+    let server = Server::start("vehicles");
+    let (host_a, host_b) = (Host::default(), Host::default());
+    let a = Embedded::create(server.port, "Alice", &host_a, false);
+    a.connect();
+    let b = Embedded::create(server.port, "Bob", &host_b, false);
+    b.connect();
+    let at = |x: f32| SixmEntityState {
+        x,
+        ..Default::default()
+    };
+    assert_eq!(
+        unsafe { sixm_client_set_state(a.client, &at(0.0)) },
+        SIXM_OK
+    );
+    assert_eq!(
+        unsafe { sixm_client_set_state(b.client, &at(10.0)) },
+        SIXM_OK
+    );
+    let both = |done: &dyn Fn() -> bool| {
+        a.pump_until("both clients", || {
+            unsafe { sixm_client_pump(b.client) };
+            done()
+        })
+    };
+    both(&|| !b.players().is_empty() && b.players()[0].streamed == 1);
+
+    // A car beside Alice: hers to simulate.
+    assert_eq!(a.command("makecar"), SIXM_OK);
+    both(&|| a.vehicles().first().is_some_and(|v| v.owned == 1));
+    let car = a.vehicles()[0];
+    assert_eq!(host_a.owned.borrow().as_slice(), [car.id]);
+    assert_eq!((car.state.x, car.state.model), (2.0, 42));
+
+    // Alice's game moves it; Bob sees it moved, and cannot move it himself.
+    let moved = SixmVehicleState {
+        x: 3.0,
+        yaw: 45.0,
+        ..car.state
+    };
+    assert_eq!(
+        unsafe { sixm_client_set_vehicle_state(a.client, car.id, &moved) },
+        SIXM_OK
+    );
+    both(&|| {
+        b.vehicles()
+            .first()
+            .is_some_and(|v| v.state.x == 3.0 && v.owned == 0)
+    });
+    assert_eq!(
+        unsafe { sixm_client_set_vehicle_state(b.client, car.id, &moved) },
+        SIXM_E_NOT_OWNED
+    );
+    let bad = SixmVehicleState {
+        y: f32::NAN,
+        ..moved
+    };
+    assert_eq!(
+        unsafe { sixm_client_set_vehicle_state(a.client, car.id, &bad) },
+        SIXM_E_INVALID_ARG
+    );
+
+    // Alice takes the wheel; Bob sees her in it, and cannot have her seat.
+    assert_eq!(
+        unsafe { sixm_client_enter_vehicle(a.client, car.id, 0) },
+        SIXM_OK
+    );
+    both(&|| host_a.seated.borrow().contains(&(car.id, 0)));
+    let (mut vehicle, mut seat) = (0u16, 9u8);
+    assert_eq!(
+        unsafe { sixm_client_seat(a.client, &mut vehicle, &mut seat) },
+        1
+    );
+    assert_eq!((vehicle, seat), (car.id, 0));
+    both(&|| {
+        b.players()
+            .first()
+            .is_some_and(|p| (p.vehicle, p.seat) == (car.id, 0))
+    });
+    assert_eq!(
+        unsafe { sixm_client_enter_vehicle(b.client, car.id, 0) },
+        SIXM_OK
+    );
+    both(&|| {
+        host_b
+            .refused
+            .borrow()
+            .iter()
+            .any(|r| r == "too far" || r == "seat taken")
+    });
+
+    assert_eq!(unsafe { sixm_client_leave_vehicle(a.client) }, SIXM_OK);
+    both(&|| host_a.seated.borrow().contains(&(0, 0)));
+    assert_eq!(
+        unsafe { sixm_client_seat(a.client, std::ptr::null_mut(), std::ptr::null_mut()) },
+        0
+    );
+    assert_eq!(
+        unsafe { sixm_client_enter_vehicle(a.client, 0, 0) },
+        SIXM_E_INVALID_ARG
+    );
+}
+
+#[test]
+fn a_host_built_before_the_vehicle_callbacks_still_connects() {
+    let server = Server::start("old-host");
+    let host = Host::default();
+    // The struct as ABI 2 first had it: no vehicle or seat callbacks.
+    let old_size = std::mem::offset_of!(SixmCallbacks, vehicle_owned) as u32;
+    let mut callbacks = callbacks(&host, false);
+    callbacks.struct_size = old_size;
+    // Whatever lies past the old size is not read.
+    callbacks.vehicle_owned = None;
+    let address = CString::new("127.0.0.1").unwrap();
+    let name = CString::new("Old").unwrap();
+    let options = SixmOptions {
+        struct_size: std::mem::size_of::<SixmOptions>() as u32,
+        port: server.port,
+        secure: 0,
+        run_scripts: 1,
+        allow_natives: 0,
+        reserved: [0; 3],
+        host: address.as_ptr(),
+        name: name.as_ptr(),
+        build: std::ptr::null(),
+    };
+    let client = unsafe { sixm_client_create(&options, &callbacks) };
+    assert!(!client.is_null());
+    let old = Embedded { client };
+    old.connect();
+    // Smaller than ABI 2 ever was: refused.
+    callbacks.struct_size = old_size - 8;
+    assert!(unsafe { sixm_client_create(&options, &callbacks) }.is_null());
+}
+
+#[test]
+fn the_structs_have_the_layout_the_header_documents() {
+    use std::mem::{offset_of, size_of};
+    // sixm_player: the vehicle and seat took reserved bytes; the size did not change.
+    assert_eq!(size_of::<SixmPlayer>(), 8 + 40 + 64);
+    assert_eq!(
+        (
+            offset_of!(SixmPlayer, seat),
+            offset_of!(SixmPlayer, vehicle)
+        ),
+        (3, 4)
+    );
+    assert_eq!(offset_of!(SixmPlayer, state), 8);
+    // sixm_vehicle_state is 64 bytes; sixm_vehicle puts it after 8.
+    assert_eq!(size_of::<SixmVehicleState>(), 64);
+    assert_eq!(offset_of!(SixmVehicleState, model), 56);
+    assert_eq!(size_of::<SixmVehicle>(), 72);
+    assert_eq!(offset_of!(SixmVehicle, state), 8);
 }

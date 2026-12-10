@@ -319,6 +319,7 @@ impl Inner {
         });
         let runtime = LuaRuntime::new(name, Side::Server, host)?;
         register_natives(this, runtime.lua()).map_err(|e| e.to_string())?;
+        register_entities(this, runtime.lua(), name).map_err(|e| e.to_string())?;
         let db = Rc::new(DbClient::default());
         register_db(this, runtime.lua(), name, &db).map_err(|e| e.to_string())?;
 
@@ -344,6 +345,8 @@ impl Inner {
         };
         self.trigger_event("onResourceStop", &[Json::from(name)], 0, false);
         self.running.borrow_mut().retain(|r| r.name != name);
+        // What it made goes with it, so a restart does not leave duplicates.
+        self.server.delete_entities_of(name);
         // Answers that are still on their way have nobody to go to.
         self.db_pending
             .borrow_mut()
@@ -681,6 +684,50 @@ impl ServerHandler for Hooks {
         *inner.dropping.borrow_mut() = None;
     }
 
+    fn entity_owner_changed(&self, id: u16, from: u16, to: u16) {
+        if let Some(inner) = self.inner.upgrade() {
+            inner.trigger_event(
+                "entityOwnerChanged",
+                &[Json::from(id), Json::from(from), Json::from(to)],
+                0,
+                false,
+            );
+        }
+    }
+
+    fn entity_state_refused(&self, id: u16, player: u16, reason: &str) {
+        if let Some(inner) = self.inner.upgrade() {
+            inner.trigger_event(
+                "entityStateRefused",
+                &[Json::from(id), Json::from(player), Json::from(reason)],
+                0,
+                false,
+            );
+        }
+    }
+
+    fn player_entered_vehicle(&self, player: u16, vehicle: u16, seat: u8) {
+        if let Some(inner) = self.inner.upgrade() {
+            inner.trigger_event(
+                "playerEnteredVehicle",
+                &[Json::from(player), Json::from(vehicle), Json::from(seat)],
+                0,
+                false,
+            );
+        }
+    }
+
+    fn player_left_vehicle(&self, player: u16, vehicle: u16, seat: u8) {
+        if let Some(inner) = self.inner.upgrade() {
+            inner.trigger_event(
+                "playerLeftVehicle",
+                &[Json::from(player), Json::from(vehicle), Json::from(seat)],
+                0,
+                false,
+            );
+        }
+    }
+
     fn net_event(&self, player: u16, name: &str, args: Vec<Json>) {
         let Some(inner) = self.inner.upgrade() else {
             return;
@@ -731,6 +778,147 @@ fn text(value: &Value) -> String {
         Value::Boolean(b) => b.to_string(),
         _ => String::new(),
     }
+}
+
+/// A model key as scripts pass it: an integer, or a `"0x..."` string for a
+/// key too wide for a Lua integer to show plainly.
+fn model_key(value: &Value) -> Option<u64> {
+    match value {
+        Value::Integer(i) => Some(*i as u64),
+        Value::Number(n) if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 => {
+            Some(*n as i64 as u64)
+        }
+        Value::String(s) => {
+            let text = s.to_str().ok()?;
+            let digits = text
+                .trim()
+                .strip_prefix("0x")
+                .or_else(|| text.trim().strip_prefix("0X"))?;
+            u64::from_str_radix(digits, 16).ok()
+        }
+        _ => None,
+    }
+}
+
+/// An entity id as scripts pass it.
+fn entity_id(value: &Value) -> Option<u16> {
+    u16::try_from(player_id(value)).ok().filter(|id| *id != 0)
+}
+
+/// The shared entity functions of one resource's scripts: vehicles it makes
+/// are its own, and go when it stops (see docs/vehicles.md).
+fn register_entities(inner: &Rc<Inner>, lua: &Lua, resource: &str) -> mlua::Result<()> {
+    let globals = lua.globals();
+    let weak = Rc::downgrade(inner);
+    macro_rules! native {
+        ($name:literal, |$m:ident, $lua:ident, $args:pat_param, $ty:ty| $body:expr) => {{
+            let weak = weak.clone();
+            globals.set(
+                $name,
+                lua.create_function(move |$lua, $args: $ty| {
+                    let $m = weak
+                        .upgrade()
+                        .ok_or_else(|| mlua::Error::runtime("the server is shutting down"))?;
+                    let result = $body;
+                    result
+                })?,
+            )?;
+        }};
+    }
+    let owner = resource.to_string();
+    native!("CreateVehicle", |m, _lua, (model, x, y, z, heading), (Value, f32, f32, f32, Option<f32>)| {
+        let model = model_key(&model)
+            .ok_or_else(|| mlua::Error::runtime("CreateVehicle: the model must be an integer or a \"0x...\" key"))?;
+        Ok(m.server.create_entity(&owner, model, [x, y, z], heading.unwrap_or(0.0)))
+    });
+    native!("DeleteEntity", |m, _lua, id, Value| Ok(
+        entity_id(&id).is_some_and(|id| m.server.delete_entity(id))
+    ));
+    native!("DoesEntityExist", |m, _lua, id, Value| Ok(entity_id(&id)
+        .and_then(|id| m.server.entity(id))
+        .is_some()));
+    native!("GetAllVehicles", |m, _lua, (), ()| Ok(m
+        .server
+        .entity_ids()));
+    native!("GetEntityCoords", |m, lua, id, Value| {
+        match entity_id(&id).and_then(|id| m.server.entity(id)) {
+            Some(e) => {
+                let t = lua.create_table()?;
+                t.set("x", e.x)?;
+                t.set("y", e.y)?;
+                t.set("z", e.z)?;
+                Ok(Value::Table(t))
+            }
+            None => Ok(Value::Nil),
+        }
+    });
+    native!("GetEntityHeading", |m, _lua, id, Value| Ok(entity_id(&id)
+        .and_then(|id| m.server.entity(id))
+        .map_or(0.0, |e| e.yaw)));
+    native!("GetEntityRotation", |m, lua, id, Value| {
+        match entity_id(&id).and_then(|id| m.server.entity(id)) {
+            Some(e) => {
+                let t = lua.create_table()?;
+                t.set("pitch", e.pitch)?;
+                t.set("roll", e.roll)?;
+                t.set("yaw", e.yaw)?;
+                Ok(Value::Table(t))
+            }
+            None => Ok(Value::Nil),
+        }
+    });
+    // Lua integers are signed 64-bit: a key of 2^63 or more reads as negative, bit for bit the same.
+    native!("GetEntityModel", |m, _lua, id, Value| Ok(entity_id(&id)
+        .and_then(|id| m.server.entity(id))
+        .map_or(0, |e| e.model as i64)));
+    native!("GetEntityOwner", |m, _lua, id, Value| Ok(entity_id(&id)
+        .and_then(|id| m.server.entity(id))
+        .map(|e| e.owner)));
+    native!(
+        "SetEntityCoords",
+        |m, _lua, (id, x, y, z), (Value, f32, f32, f32)| Ok(
+            entity_id(&id).is_some_and(|id| m.server.set_entity_coords(id, [x, y, z]))
+        )
+    );
+    native!("GetVehiclePlayerIsIn", |m, _lua, player, Value| Ok(
+        u16::try_from(player_id(&player))
+            .ok()
+            .and_then(|p| m.server.seat_of(p))
+            .map(|(vehicle, _)| vehicle)
+    ));
+    native!("GetPlayerSeat", |m, _lua, player, Value| Ok(u16::try_from(
+        player_id(&player)
+    )
+    .ok()
+    .and_then(|p| m.server.seat_of(p))
+    .map(|(_, seat)| seat)));
+    native!("GetVehicleOccupants", |m, lua, id, Value| {
+        let t = lua.create_table()?;
+        for (seat, player) in entity_id(&id)
+            .map(|v| m.server.occupants(v))
+            .unwrap_or_default()
+        {
+            t.set(seat, player)?;
+        }
+        Ok(t)
+    });
+    native!("SetPlayerIntoVehicle", |m, _lua, (player, id, seat), (Value, Value, Option<u8>)| {
+        let (Ok(player), Some(id)) = (u16::try_from(player_id(&player)), entity_id(&id)) else {
+            return Ok((false, Some("no such player or vehicle".to_string())));
+        };
+        Ok(match m.server.seat_player(player, id, seat.unwrap_or(0)) {
+            Ok(()) => (true, None),
+            Err(why) => (false, Some(why.to_string())),
+        })
+    });
+    native!("RemovePlayerFromVehicle", |m, _lua, player, Value| Ok(
+        u16::try_from(player_id(&player)).is_ok_and(|p| m.server.unseat_player(p))
+    ));
+    native!("SetEntityOwner", |m, _lua, (id, player), (Value, Value)| {
+        let player = u16::try_from(player_id(&player)).unwrap_or(u16::MAX);
+        Ok(entity_id(&id).is_some_and(|id| m.server.set_entity_owner(id, player)))
+    });
+    Ok(())
 }
 
 /// The functions server-side scripts can call. Each holds the manager weakly,

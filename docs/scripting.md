@@ -260,6 +260,70 @@ are currently streamed to it.
 When the client runs inside a game, the program hosting it sets the local position every frame from the game, so
 `SetLocalCoords` and `SetLocalHeading` are overwritten there. They are for the headless client.
 
+## Vehicles
+
+A server script makes a vehicle; the server sends it to the players near it, like players, and client scripts read
+it. Entity ids are their own numbers, apart from player ids. Today a vehicle belongs to the server: nobody drives it,
+and it moves only when a script moves it. Who simulates a vehicle, seats and driving are the next steps of
+[vehicles.md](vehicles.md).
+
+| Function | Avail. | Returns |
+|---|:-:|---|
+| `CreateVehicle(model, x, y, z, heading)` | S | Makes a vehicle and gives its entity id, or `nil` when the server holds 4096 already. `model` is an integer or a `'0x...'` key |
+| `DeleteEntity(id)` | S | Removes it for everyone. `true` when there was one |
+| `SetEntityCoords(id, x, y, z)` | S | Moves it. `false` for an unknown id |
+| `GetAllVehicles()` | S C | The ids of every vehicle (on the client: every one in streaming range) |
+| `DoesEntityExist(id)` | S C | Whether the vehicle exists (on the client: is in range) |
+| `GetEntityCoords(id)` | S C | Its position as a table with `x`, `y` and `z`, or `nil` |
+| `GetEntityHeading(id)` | S C | Its heading (yaw) in degrees, `0.0` for an unknown id |
+| `GetEntityRotation(id)` | S C | `{ pitch, roll, yaw }` in degrees, or `nil` |
+| `GetEntityModel(id)` | S C | Its model key as an integer, `0` for an unknown id |
+| `GetEntityOwner(id)` | S C | The player who simulates it, `0` for the server; `nil` for an unknown id |
+| `SetEntityOwner(id, player)` | S | Hands it to `player` and keeps it there; `0` gives it back to the server and lets the rules below decide again. `false` for an unknown id or player |
+| `NetworkHasControlOfEntity(id)` | C | Whether this client owns it |
+| `SetEntityCoords(id, x, y, z)`, `SetEntityHeading(id, h)`, `SetEntityVelocity(id, x, y, z)` | C | Moves a vehicle this client owns; the change goes to the server on the next tick. `false` for one it does not own |
+| `GetVehiclePlayerIsIn(player)` | S C | The vehicle a player sits in, or `nil` |
+| `GetPlayerSeat(player)` | S | The seat a player sits in, or `nil` |
+| `GetVehicleOccupants(id)` | S | `{ [seat] = player }`; seat `0` is the driver's |
+| `SetPlayerIntoVehicle(player, id, seat)` | S | Seats a player wherever they are (no reach check). `true`, or `false` and why |
+| `RemovePlayerFromVehicle(player)` | S | Gets a player out. `true` when they were in one |
+| `EnterVehicle(id, seat)` | C | Asks the server for a seat (`0`, the driver's, by default); the answer is the `enteredVehicle` or `seatRefused` event |
+| `LeaveVehicle()` | C | Asks the server to get this player out |
+
+A vehicle belongs to the resource that made it: stopping or restarting the resource removes it, so a restart does
+not leave copies behind.
+
+**Who simulates it.** The server hands each vehicle to one player, its owner, who moves it and reports it; the others
+see what the owner reports. A vehicle nobody owns goes to the nearest player in streaming range. An owner who walks
+off (more than half the stream distance) hands it to a player at least 10 m nearer. When the owner leaves, it goes to
+the next nearest, or back to the server. A new owner whose game does not report the vehicle within 2 seconds loses it.
+A report that moves the vehicle faster than `sv_maxEntitySpeed`, or further than the stream distance at once, is
+refused and counts as a strike.
+
+| Event | Side | Arguments |
+|---|:-:|---|
+| `entityOwnerChanged` | S | `id`, `from`, `to`: the old and new owner, `0` for the server |
+| `entityStateRefused` | S | `id`, `player`, `reason` (`"too fast"` or `"jump"`) |
+| `playerEnteredVehicle` | S | `player`, `id`, `seat` |
+| `playerLeftVehicle` | S | `player`, `id`, `seat`: they got out, a script took them out, the vehicle went away or they left |
+| `enteredVehicle` | C | `id`, `seat`: this player sits there now |
+| `leftVehicle` | C | `id`: this player got out of it |
+| `seatRefused` | C | `id`, `seat`, `reason`: `"no such vehicle"`, `"no such seat"`, `"too far"` or `"seat taken"` |
+
+**Seats.** Seats are numbered from 0, the driver's, to 15. A player takes one within `sv_entityReach` (5 m) of the
+vehicle, if nobody sits in it. The driver owns the vehicle while driving.
+
+```lua
+-- server
+local car = CreateVehicle('0x0000000012345678', 100.0, 200.0, 30.0, 90.0)
+
+-- client
+for _, id in ipairs(GetAllVehicles()) do
+  local pos = GetEntityCoords(id)
+  print(id, pos.x, pos.y, pos.z, GetEntityHeading(id))
+end
+```
+
 ## Game natives (client)
 
 Client scripts can call the game's natives when the client runs inside the game and the program hosting it allows

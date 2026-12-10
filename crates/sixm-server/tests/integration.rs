@@ -672,3 +672,236 @@ fn bans_from_the_console_and_from_scripts_are_kept_beside_the_configuration() {
         h.shutdown().await;
     });
 }
+
+#[test]
+fn a_vehicle_made_by_a_resource_is_seen_by_client_scripts_and_goes_with_its_resource() {
+    run(async {
+        let h = Harness::boot().await;
+        let garage = h.dir.join("resources/garage");
+        std::fs::create_dir_all(&garage).unwrap();
+        std::fs::write(
+            garage.join("manifest.lua"),
+            "name 'garage'\nserver_script 'server.lua'\nclient_script 'client.lua'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            garage.join("server.lua"),
+            "local car = CreateVehicle('0x00000000ABCD0001', 5.0, 0.0, 0.0, 90.0)\n\
+             RegisterCommand('servercars', function()\n\
+               local c = GetEntityCoords(car)\n\
+               print(('server sees %d at %.1f model %x owner %d, %d in all'):format(\n\
+                 car, c.x, GetEntityModel(car), GetEntityOwner(car), #GetAllVehicles()))\n\
+               print(('no vehicle 999: %s %s'):format(tostring(DoesEntityExist(999)), tostring(GetEntityCoords(999))))\n\
+             end, true)\n",
+        )
+        .unwrap();
+        std::fs::write(
+            garage.join("client.lua"),
+            "RegisterCommand('clientcars', function()\n\
+               for _, id in ipairs(GetAllVehicles()) do\n\
+                 local c = GetEntityCoords(id)\n\
+                 print(('client sees %d at %.1f heading %.0f model %x'):format(id, c.x, GetEntityHeading(id), GetEntityModel(id)))\n\
+               end\n\
+             end, false)\n",
+        )
+        .unwrap();
+        h.app.console_line("refresh");
+        h.app.console_line("start garage");
+        let log = h.server_log.clone();
+        let logged = |needle: &str| {
+            let (needle, log) = (needle.to_string(), log.clone());
+            move || {
+                log.borrow()
+                    .iter()
+                    .any(|l| l.contains(&needle))
+                    .then_some(())
+            }
+        };
+        h.app.console_line("servercars");
+        until(
+            "the server's view",
+            logged("server sees 1 at 5.0 model abcd0001 owner 0, 1 in all"),
+        )
+        .await;
+        until("no such vehicle", logged("no vehicle 999: false nil")).await;
+
+        let (alice, lines) = h.join("Alice").await;
+        until("the car to reach the client", || {
+            (!alice.entities().is_empty()).then_some(())
+        })
+        .await;
+        alice.execute_command("clientcars");
+        until("the client script's view", || {
+            lines.contains("client sees 1 at 5.0 heading 90 model abcd0001")
+        })
+        .await;
+
+        // Stopping the resource takes its vehicle away, for the server and the client.
+        assert!(h.app.resources.stop("garage"));
+        assert!(h.app.server.entity_ids().is_empty());
+        until("the car to leave the client", || {
+            alice.entities().is_empty().then_some(())
+        })
+        .await;
+        h.shutdown().await;
+    });
+}
+
+#[test]
+fn the_owner_of_a_vehicle_drives_it_from_a_client_script_and_everyone_sees_it() {
+    run(async {
+        let h = Harness::boot().await;
+        let garage = h.dir.join("resources/garage");
+        std::fs::create_dir_all(&garage).unwrap();
+        std::fs::write(
+            garage.join("manifest.lua"),
+            "name 'garage'\nserver_script 'server.lua'\nclient_script 'client.lua'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            garage.join("server.lua"),
+            "CreateVehicle(42, 2.0, 0.0, 0.0, 0.0)\n\
+             AddEventHandler('entityOwnerChanged', function(id, from, to)\n\
+               print(('owner of %d: %d -> %d'):format(id, from, to))\n\
+             end)\n",
+        )
+        .unwrap();
+        std::fs::write(
+            garage.join("client.lua"),
+            "RegisterCommand('drive', function()\n\
+               for _, id in ipairs(GetAllVehicles()) do\n\
+                 print(('control %s, moved %s'):format(tostring(NetworkHasControlOfEntity(id)),\n\
+                   tostring(SetEntityCoords(id, 9.0, 0.0, 0.0))))\n\
+               end\n\
+             end, false)\n",
+        )
+        .unwrap();
+        h.app.console_line("refresh");
+        h.app.console_line("start garage");
+
+        let (driver, lines) = h.join("Driver").await;
+        driver.set_coords(1.0, 0.0, 0.0);
+        until("the car to be the driver's", || {
+            (driver.owns(1) && driver.entity(1).is_some()).then_some(())
+        })
+        .await;
+        let log = h.server_log.clone();
+        until("the owner event", || {
+            log.borrow()
+                .iter()
+                .any(|l| l.contains(&format!("owner of 1: 0 -> {}", driver.id())))
+                .then_some(())
+        })
+        .await;
+
+        let (watcher, _) = h.join("Watcher").await;
+        watcher.set_coords(30.0, 0.0, 0.0);
+        driver.execute_command("drive");
+        until("the script's answer", || {
+            lines.contains("control true, moved true")
+        })
+        .await;
+        until("the server to see the move", || {
+            (h.app.server.entity(1).map(|e| e.x) == Some(9.0)).then_some(())
+        })
+        .await;
+        until("the watcher to see it", || {
+            (watcher.entity(1).map(|e| e.x) == Some(9.0)).then_some(())
+        })
+        .await;
+        assert!(!watcher.owns(1));
+        h.shutdown().await;
+    });
+}
+
+#[test]
+fn players_get_in_and_out_of_vehicles_from_scripts_on_both_sides() {
+    run(async {
+        let h = Harness::boot().await;
+        let garage = h.dir.join("resources/garage");
+        std::fs::create_dir_all(&garage).unwrap();
+        std::fs::write(
+            garage.join("manifest.lua"),
+            "name 'garage'\nserver_script 'server.lua'\nclient_script 'client.lua'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            garage.join("server.lua"),
+            "car = CreateVehicle(42, 2.0, 0.0, 0.0, 0.0)\n\
+             AddEventHandler('playerEnteredVehicle', function(player, id, seat)\n\
+               local occupants = GetVehicleOccupants(id)\n\
+               print(('in: %d sits in %d seat %d (occupant %s, vehicle %s)'):format(player, id, seat,\n\
+                 tostring(occupants[seat]), tostring(GetVehiclePlayerIsIn(player))))\n\
+             end)\n\
+             AddEventHandler('playerLeftVehicle', function(player, id, seat)\n\
+               print(('out: %d left %d seat %d'):format(player, id, seat))\n\
+             end)\n\
+             RegisterCommand('seatme', function(_, args)\n\
+               local ok, why = SetPlayerIntoVehicle(tonumber(args[1]), car, 2)\n\
+               print(('forced %s %s'):format(tostring(ok), tostring(why)))\n\
+               print(('removed %s'):format(tostring(RemovePlayerFromVehicle(tonumber(args[1])))))\n\
+             end, true)\n",
+        )
+        .unwrap();
+        std::fs::write(
+            garage.join("client.lua"),
+            "RegisterCommand('getin', function() EnterVehicle(GetAllVehicles()[1], 0) end, false)\n\
+             RegisterCommand('getout', function() LeaveVehicle() end, false)\n\
+             AddEventHandler('enteredVehicle', function(id, seat)\n\
+               print(('entered %d seat %d, in %s'):format(id, seat, tostring(GetVehiclePlayerIsIn(GetLocalPlayerId()))))\n\
+             end)\n\
+             AddEventHandler('leftVehicle', function(id) print(('left %d'):format(id)) end)\n\
+             AddEventHandler('seatRefused', function(id, seat, why) print('refused: ' .. why) end)\n",
+        )
+        .unwrap();
+        h.app.console_line("refresh");
+        h.app.console_line("start garage");
+        let log = h.server_log.clone();
+        let logged = |needle: String| {
+            let log = log.clone();
+            move || {
+                log.borrow()
+                    .iter()
+                    .any(|l| l.contains(&needle))
+                    .then_some(())
+            }
+        };
+
+        let (alice, lines) = h.join("Alice").await;
+        alice.set_coords(3.0, 0.0, 0.0);
+        until("the car to reach Alice", || alice.entity(1).map(|_| ())).await;
+        let id = alice.id();
+        alice.execute_command("getin");
+        until("Alice's script to hear it", || {
+            lines.contains("entered 1 seat 0, in 1")
+        })
+        .await;
+        until(
+            "the server event",
+            logged(format!(
+                "in: {id} sits in 1 seat 0 (occupant {id}, vehicle 1)"
+            )),
+        )
+        .await;
+        assert_eq!(alice.seat(), Some((1, 0)));
+        until("the wheel to give Alice the car", || {
+            alice.owns(1).then_some(())
+        })
+        .await;
+
+        alice.execute_command("getout");
+        until("the client event", || lines.contains("left 1")).await;
+        until("the server's", logged(format!("out: {id} left 1 seat 0"))).await;
+
+        h.app.console_line(&format!("seatme {id}"));
+        until("the forced seat", logged("forced true nil".to_string())).await;
+        until("removed", logged("removed true".to_string())).await;
+
+        // Too far now: refused, and the script hears why.
+        alice.set_coords(50.0, 0.0, 0.0);
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        alice.execute_command("getin");
+        until("the refusal", || lines.contains("refused: too far")).await;
+        h.shutdown().await;
+    });
+}

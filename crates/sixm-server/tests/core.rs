@@ -10,8 +10,8 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use sixm_protocol::{
-    decode_snapshot, encode_state, Baseline, ClientResource, ClientScript, EntityState,
-    MAX_EVENT_NAME_LENGTH, PROTOCOL_VERSION,
+    decode_snapshot, encode_entity_state, encode_state, Baseline, ClientResource, ClientScript,
+    EntityState, SharedEntity, MAX_EVENT_NAME_LENGTH, PROTOCOL_VERSION,
 };
 use sixm_server::{
     ConnectDecision, ConnectInfo, Logger, PlayerInfo, Server, ServerHandler, ServerOptions,
@@ -316,14 +316,22 @@ impl Client {
     /// Every binary frame received so far, which must all be valid snapshots.
     /// Each is written against the one before it, so they decode in order.
     fn snapshots(&self) -> Vec<Snapshot> {
-        let mut baseline = Baseline::new();
+        self.decoded()
+            .into_iter()
+            .map(|s| (s.tick, s.players))
+            .collect()
+    }
+
+    /// Every snapshot received so far in full, shared entities included.
+    fn decoded(&self) -> Vec<sixm_protocol::Snapshot> {
+        let mut baseline = Baseline::default();
         self.received
             .bins
             .borrow()
             .iter()
             .map(|b| {
                 let snapshot = decode_snapshot(b, &baseline).expect("every binary frame decodes");
-                baseline = snapshot.1.iter().copied().collect();
+                baseline = snapshot.baseline();
                 snapshot
             })
             .collect()
@@ -1879,6 +1887,353 @@ fn http_404_for_unknown_paths_405_for_other_methods_head_has_no_body() {
         let _ = stream.read_to_end(&mut raw).await;
         assert!(String::from_utf8_lossy(&raw).starts_with("HTTP/1.1 400"));
         assert_eq!(get(port, "/dynamic.json").await.status, 200);
+    });
+}
+
+// --------------------------------------------------------------- shared entities
+
+#[test]
+fn a_vehicle_is_streamed_to_players_near_it_and_leaves_when_deleted() {
+    run(async {
+        let (server, port) = start(ServerOptions {
+            tick_rate: 100,
+            stream_distance: 100.0,
+            ..options()
+        })
+        .await;
+        let car = server
+            .create_entity("test", 0xABCD, [10.0, 0.0, 0.0], 370.0)
+            .unwrap();
+        let near = Client::join(port, "Near").await;
+        let far = Client::join(port, "Far").await;
+        near.state(1, at(0.0, 0.0, 0.0));
+        far.state(1, at(500.0, 0.0, 0.0));
+        let seen = until("the car in a snapshot", || {
+            near.decoded().into_iter().find(|s| !s.entities.is_empty())
+        })
+        .await;
+        let (id, state) = seen.entities[0];
+        assert_eq!(id, car);
+        assert_eq!((state.x, state.yaw, state.model), (10.0, 10.0, 0xABCD));
+        // Nobody owned it, so it goes to the nearest player in range.
+        assert!(state.owner == 0 || state.owner == near.id);
+        // Out of range: never sent.
+        sleep(ms(50)).await;
+        assert!(far.decoded().iter().all(|s| s.entities.is_empty()));
+
+        // A move is sent as a change of position, and read back in full.
+        assert!(server.set_entity_coords(car, [12.0, 1.0, 0.0]));
+        until("the car to move", || {
+            near.decoded()
+                .last()
+                .filter(|s| {
+                    s.entities
+                        .first()
+                        .is_some_and(|(_, e)| e.x == 12.0 && e.y == 1.0)
+                })
+                .map(|_| ())
+        })
+        .await;
+        assert_eq!(server.entity(car).map(|e| e.model), Some(0xABCD));
+
+        assert!(server.delete_entity(car));
+        assert!(!server.delete_entity(car));
+        until("the car to leave the snapshot", || {
+            near.decoded()
+                .last()
+                .filter(|s| s.entities.is_empty())
+                .map(|_| ())
+        })
+        .await;
+        assert!(server.entity_ids().is_empty());
+    });
+}
+
+#[test]
+fn entity_ids_are_their_own_space_count_up_and_are_not_reused_at_once() {
+    let server = Server::new(options()).unwrap();
+    let a = server.create_entity("r", 1, [0.0; 3], 0.0).unwrap();
+    let b = server.create_entity("r", 1, [0.0; 3], 0.0).unwrap();
+    assert_eq!((a, b), (1, 2));
+    assert!(server.delete_entity(a));
+    // Not 1 again, although it is free.
+    assert_eq!(server.create_entity("other", 1, [0.0; 3], 0.0), Some(3));
+    assert_eq!(server.delete_entities_of("r"), 1);
+    assert_eq!(server.entity_ids(), vec![3]);
+    assert_eq!(
+        server.create_entity("r", 1, [f32::NAN, 0.0, 0.0], 0.0),
+        None
+    );
+    assert!(!server.set_entity_coords(3, [0.0, f32::INFINITY, 0.0]));
+    // A server holds at most MAX_ENTITIES.
+    for _ in 1..sixm_server::core::MAX_ENTITIES {
+        server.create_entity("r", 1, [0.0; 3], 0.0).unwrap();
+    }
+    assert_eq!(server.create_entity("r", 1, [0.0; 3], 0.0), None);
+}
+
+// ------------------------------------------------------------------- ownership
+
+/// The `own` a client got for entity `id`: its epoch.
+async fn owns(client: &Client, id: u16) -> u16 {
+    let own = client.next("own").await;
+    assert_eq!(own["id"], id);
+    own["epoch"].as_u64().unwrap() as u16
+}
+
+fn entity_at(x: f32, y: f32) -> SharedEntity {
+    SharedEntity {
+        x,
+        y,
+        model: 0xABCD,
+        ..SharedEntity::default()
+    }
+}
+
+#[test]
+fn an_entity_goes_to_the_nearest_player_who_reports_it_and_others_are_ignored() {
+    run(async {
+        let (server, port) = start(ServerOptions {
+            tick_rate: 100,
+            stream_distance: 200.0,
+            ..options()
+        })
+        .await;
+        let car = server.create_entity("test", 0xABCD, [0.0; 3], 0.0).unwrap();
+        let near = Client::join(port, "Near").await;
+        let far = Client::join(port, "Far").await;
+        far.state(1, at(50.0, 0.0, 0.0));
+        near.state(1, at(5.0, 0.0, 0.0));
+        let epoch = owns(&near, car).await;
+        until("the owner in the snapshot", || {
+            near.decoded()
+                .last()
+                .and_then(|s| s.entities.first().copied())
+                .filter(|(_, e)| e.owner == near.id)
+        })
+        .await;
+        assert!(!far.has("own"));
+
+        // The owner's report, with its epoch, is the entity's state now.
+        near.send_binary(encode_entity_state(car, epoch, &entity_at(1.0, 0.0)));
+        until("the report", || {
+            (server.entity(car).unwrap().x == 1.0).then_some(())
+        })
+        .await;
+        assert_eq!(server.entity(car).unwrap().owner, near.id);
+        // An old epoch, and someone who is not the owner: dropped, no strike.
+        near.send_binary(encode_entity_state(
+            car,
+            epoch.wrapping_sub(1),
+            &entity_at(2.0, 0.0),
+        ));
+        far.send_binary(encode_entity_state(car, epoch, &entity_at(3.0, 0.0)));
+        sleep(ms(50)).await;
+        assert_eq!(server.entity(car).unwrap().x, 1.0);
+        // Faster than the server allows: refused, and a strike.
+        near.send_binary(encode_entity_state(car, epoch, &entity_at(150.0, 0.0)));
+        sleep(ms(50)).await;
+        assert_eq!(server.entity(car).unwrap().x, 1.0);
+        assert_eq!(server.player_count(), 2, "one strike does not kick");
+    });
+}
+
+#[test]
+fn a_silent_owner_loses_the_entity_and_is_passed_over_for_a_while() {
+    run(async {
+        let (server, port) = start(ServerOptions {
+            tick_rate: 100,
+            owner_timeout_ms: 200,
+            ..options()
+        })
+        .await;
+        let car = server.create_entity("test", 1, [0.0; 3], 0.0).unwrap();
+        let quiet = Client::join(port, "Quiet").await;
+        quiet.state(1, at(1.0, 0.0, 0.0));
+        owns(&quiet, car).await;
+        // Never reports: taken back.
+        quiet.next("disown").await;
+        assert_eq!(server.entity(car).unwrap().owner, 0);
+        // The only player around, but passed over: it stays with the server.
+        sleep(ms(300)).await;
+        assert_eq!(server.entity(car).unwrap().owner, 0);
+        assert!(!quiet.has("own"));
+    });
+}
+
+#[test]
+fn an_entity_follows_its_owner_out_and_changes_hands_when_they_drive_far() {
+    run(async {
+        let (server, port) = start(ServerOptions {
+            tick_rate: 100,
+            stream_distance: 200.0,
+            ..options()
+        })
+        .await;
+        let car = server.create_entity("test", 1, [0.0; 3], 0.0).unwrap();
+        let a = Client::join(port, "A").await;
+        a.state(1, at(1.0, 0.0, 0.0));
+        let first = owns(&a, car).await;
+        a.send_binary(encode_entity_state(car, first, &entity_at(0.0, 0.0)));
+        let b = Client::join(port, "B").await;
+        b.state(1, at(20.0, 0.0, 0.0));
+        sleep(ms(50)).await;
+        assert!(!b.has("own"), "A is near enough to keep it");
+
+        // A walks off, further than half the stream distance; B is much nearer.
+        a.state(2, at(150.0, 0.0, 0.0));
+        a.next("disown").await;
+        let second = owns(&b, car).await;
+        assert_ne!(first, second, "a new epoch");
+
+        // B leaves: back to A, the only one left in range.
+        drop(b);
+        let third = owns(&a, car).await;
+        assert_ne!(second, third);
+        assert_eq!(server.entity(car).unwrap().owner, a.id);
+    });
+}
+
+#[test]
+fn a_script_can_pin_the_owner_and_let_the_rules_decide_again() {
+    run(async {
+        let (server, port) = start(ServerOptions {
+            tick_rate: 100,
+            stream_distance: 200.0,
+            ..options()
+        })
+        .await;
+        let car = server.create_entity("test", 1, [0.0; 3], 0.0).unwrap();
+        let far = Client::join(port, "Far").await;
+        let near = Client::join(port, "Near").await;
+        far.state(1, at(150.0, 0.0, 0.0));
+        near.state(1, at(1.0, 0.0, 0.0));
+        owns(&near, car).await;
+        assert!(server.set_entity_owner(car, far.id));
+        near.next("disown").await;
+        let epoch = owns(&far, car).await;
+        far.send_binary(encode_entity_state(car, epoch, &entity_at(0.0, 0.0)));
+        sleep(ms(100)).await;
+        assert_eq!(
+            server.entity(car).unwrap().owner,
+            far.id,
+            "pinned, although far"
+        );
+        assert!(!server.set_entity_owner(car, 999), "no such player");
+        assert!(server.set_entity_owner(car, 0));
+        owns(&near, car).await;
+    });
+}
+
+// ------------------------------------------------------------------------ seats
+
+fn ask_seat(client: &Client, vehicle: u16, seat: u8) {
+    client.send(json!({ "t": "seat", "vehicle": vehicle, "seat": seat }));
+}
+
+#[test]
+fn a_seat_is_given_when_near_and_free_and_refused_with_why_otherwise() {
+    run(async {
+        let (server, port) = start(ServerOptions {
+            tick_rate: 100,
+            ..options()
+        })
+        .await;
+        let car = server.create_entity("test", 1, [0.0; 3], 0.0).unwrap();
+        let a = Client::join(port, "A").await;
+        let b = Client::join(port, "B").await;
+        let far = Client::join(port, "Far").await;
+        a.state(1, at(2.0, 0.0, 0.0));
+        b.state(1, at(3.0, 0.0, 0.0));
+        far.state(1, at(40.0, 0.0, 0.0));
+        sleep(ms(30)).await;
+
+        ask_seat(&a, car, 1);
+        let seated = a.next("seated").await;
+        assert_eq!(
+            (seated["vehicle"].as_u64(), seated["seat"].as_u64()),
+            (Some(u64::from(car)), Some(1))
+        );
+        assert_eq!(server.seat_of(a.id), Some((car, 1)));
+        // The others see where A sits.
+        until("A's seat in B's snapshots", || {
+            b.snapshots()
+                .last()
+                .and_then(|(_, players)| players.iter().find(|(id, _)| *id == a.id).copied())
+                .filter(|(_, s)| (s.vehicle, s.seat) == (car, 1))
+        })
+        .await;
+
+        for (who, vehicle, seat, why) in [
+            (&b, car, 1, "seat taken"),
+            (&far, car, 2, "too far"),
+            (&b, 999, 0, "no such vehicle"),
+            (&b, car, 16, "no such seat"),
+        ] {
+            ask_seat(who, vehicle, seat);
+            let refused = who.next("seat_refused").await;
+            assert_eq!(refused["reason"], why);
+        }
+        assert_eq!(server.occupants(car), vec![(1, a.id)]);
+    });
+}
+
+#[test]
+fn the_driver_owns_the_vehicle_and_seats_free_up_when_people_get_out_or_it_goes() {
+    run(async {
+        let (server, port) = start(ServerOptions {
+            tick_rate: 100,
+            ..options()
+        })
+        .await;
+        let car = server.create_entity("test", 1, [0.0; 3], 0.0).unwrap();
+        let near = Client::join(port, "Near").await;
+        let driver = Client::join(port, "Driver").await;
+        near.state(1, at(1.0, 0.0, 0.0));
+        driver.state(1, at(4.0, 0.0, 0.0));
+        owns(&near, car).await;
+
+        // Taking the wheel takes the car, although Near is nearer.
+        ask_seat(&driver, car, 0);
+        driver.next("seated").await;
+        let epoch = owns(&driver, car).await;
+        near.next("disown").await;
+        driver.send_binary(encode_entity_state(car, epoch, &entity_at(0.0, 0.0)));
+        sleep(ms(50)).await;
+        assert_eq!(server.entity(car).unwrap().owner, driver.id);
+
+        // Getting out frees the seat for someone else.
+        ask_seat(&driver, 0, 0);
+        let out = driver.next("seated").await;
+        assert_eq!(out["vehicle"], 0);
+        ask_seat(&near, car, 0);
+        near.next("seated").await;
+        assert_eq!(server.occupants(car), vec![(0, near.id)]);
+
+        // A seat the server gives, then the car going away, gets everyone out.
+        assert_eq!(server.seat_player(driver.id, car, 3), Ok(()));
+        assert_eq!(server.seat_player(driver.id, car, 0), Err("seat taken"));
+        assert!(server.delete_entity(car));
+        assert_eq!(near.next("seated").await["vehicle"], 0);
+        assert_eq!(server.seat_of(near.id), None);
+        assert_eq!(server.seat_of(driver.id), None);
+    });
+}
+
+#[test]
+fn a_player_who_leaves_frees_their_seat() {
+    run(async {
+        let (server, port) = start(options()).await;
+        let car = server.create_entity("test", 1, [0.0; 3], 0.0).unwrap();
+        let gone = Client::join(port, "Gone").await;
+        let next = Client::join(port, "Next").await;
+        assert_eq!(server.seat_player(gone.id, car, 0), Ok(()));
+        drop(gone);
+        until("the seat to free", || {
+            server.occupants(car).is_empty().then_some(())
+        })
+        .await;
+        assert_eq!(server.seat_player(next.id, car, 0), Ok(()));
     });
 }
 

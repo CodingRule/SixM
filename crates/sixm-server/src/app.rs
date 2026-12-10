@@ -126,6 +126,12 @@ impl App {
                 if let Some(v) = s.stream_distance {
                     server_options.stream_distance = v;
                 }
+                if let Some(v) = s.max_entity_speed {
+                    server_options.max_entity_speed = v;
+                }
+                if let Some(v) = s.entity_reach {
+                    server_options.entity_reach = v;
+                }
                 if let Some(v) = s.trusted_proxies {
                     server_options.trusted_proxies = v;
                 }
