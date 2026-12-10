@@ -358,9 +358,13 @@ fn state_goes_out_and_other_players_come_in() {
         SIXM_E_INVALID_ARG
     );
 
-    b.pump_until("Alice to be streamed to Bob", || {
+    // Alice's first state, sent as she connected, may reach Bob before the one
+    // set above: wait for that one, not for her first appearance.
+    b.pump_until("Alice's state to be streamed to Bob", || {
         unsafe { sixm_client_pump(a.client) };
-        b.players().first().is_some_and(|p| p.streamed == 1)
+        b.players()
+            .first()
+            .is_some_and(|p| p.streamed == 1 && p.state == state)
     });
     let seen = b.players();
     assert_eq!(seen.len(), 1);
