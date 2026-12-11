@@ -15,6 +15,9 @@ needs any more. Remote players then stop, then jump.
 - **Positions and snapshots go over UDP**, where a lost datagram is simply lost and the next one is used.
 - **Everything else stays on the WebSocket**: the handshake, events, commands, kicks, seat requests, ownership. These
   must arrive, in order, and TCP already does that well. SixM does not grow its own retransmission layer.
+- **Voice stays on the WebSocket for now.** Voice frames (`VOICE`, `VOICE_FROM`, [protocol.md](protocol.md)) came after this note.
+  Like positions, a late one is worth nothing, so they are a candidate for UDP later; today they take the WebSocket
+  whatever the transport of states and snapshots.
 - **The WebSocket is the fallback.** A client that cannot reach the UDP port (a proxy, a firewall, a strict NAT) keeps
   playing exactly as today, without any setting.
 - **No amplification.** The server never sends a datagram to an address that has not proved, through the WebSocket,
