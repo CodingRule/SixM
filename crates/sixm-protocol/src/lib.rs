@@ -1,20 +1,24 @@
 //! SixM wire protocol, shared by the server and every client.
 //!
-//! Transport: one WebSocket per player.
+//! Transport: one WebSocket per player, and UDP datagrams beside it.
 //!   - Text frames carry JSON control messages: `{ "t": <type>, ... }`.
 //!   - Binary frames carry entity state, which is sent many times per second
 //!     and is therefore packed tightly (little-endian).
+//!   - The same binary frames may go in UDP datagrams instead ([`udp`]).
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub mod command;
+pub mod udp;
 
 /// 3: snapshot entries carry only the fields that changed since the previous
 /// snapshot sent to the same client ([`encode_snapshot`]).
 /// 4: snapshots carry shared entities (vehicles) after the players.
 /// 5: player entries carry the vehicle and seat the server gave them.
-pub const PROTOCOL_VERSION: u32 = 5;
+/// 6: snapshots name the snapshot they are written against (`base`), so
+/// they can be decoded after a lost one, and may travel over UDP.
+pub const PROTOCOL_VERSION: u32 = 6;
 pub const DEFAULT_PORT: u16 = 30120;
 
 pub const MAX_NAME_LENGTH: usize = 32;
@@ -63,7 +67,7 @@ pub mod flags {
 /// x y z | heading | vx vy vz | model | flags
 pub const STATE_SIZE: usize = 12 + 4 + 12 + 8 + 2;
 const STATE_HEADER: usize = 1 + 4; // type + seq
-const SNAPSHOT_HEADER: usize = 1 + 4 + 2; // type + tick + count
+const SNAPSHOT_HEADER: usize = 1 + 4 + 4 + 2; // type + tick + base + count
 
 /// Which fields a snapshot entry carries: one bit each, in this order in the
 /// entry after its id and this mask.
@@ -159,10 +163,60 @@ impl Baseline {
     }
 }
 
+/// How many snapshots a [`History`] keeps: 1.6 s at 20 Hz.
+pub const HISTORY_LENGTH: usize = 32;
+
+/// The last [`HISTORY_LENGTH`] snapshots sent to a client (on the server) or
+/// applied by it (on the client), oldest first, each as the baseline a later
+/// snapshot may be written against.
+#[derive(Debug, Clone, Default)]
+pub struct History {
+    entries: std::collections::VecDeque<(u32, Baseline, bool)>,
+}
+
+impl History {
+    /// Add the snapshot of `tick`; `sure` records that it cannot be lost
+    /// (it went over the WebSocket). The oldest goes when the history is full.
+    pub fn push(&mut self, tick: u32, baseline: Baseline, sure: bool) {
+        if self.entries.len() == HISTORY_LENGTH {
+            self.entries.pop_front();
+        }
+        self.entries.push_back((tick, baseline, sure));
+    }
+
+    /// The snapshot of `tick`, if it is still kept.
+    pub fn get(&self, tick: u32) -> Option<&Baseline> {
+        self.entries
+            .iter()
+            .rev()
+            .find(|(t, _, _)| *t == tick)
+            .map(|(_, b, _)| b)
+    }
+
+    /// The newest snapshot: its tick, itself, and whether it was sure to arrive.
+    pub fn latest(&self) -> Option<(u32, &Baseline, bool)> {
+        self.entries.back().map(|(t, b, sure)| (*t, b, *sure))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// Serial-number order for ticks and sequence numbers: `a` is newer than `b`
+/// when it is less than half the `u32` range ahead, which keeps working
+/// across the wrap from `0xFFFF_FFFF` to `0`.
+pub fn newer(a: u32, b: u32) -> bool {
+    let ahead = a.wrapping_sub(b);
+    ahead != 0 && ahead < 0x8000_0000
+}
+
 /// A decoded snapshot: the full state of everything in it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
     pub tick: u32,
+    /// The snapshot this one was written against; 0 for none.
+    pub base: u32,
     pub players: Vec<(u16, EntityState)>,
     pub entities: Vec<(u16, SharedEntity)>,
 }
@@ -331,11 +385,12 @@ fn entity_changed(before: &SharedEntity, now: &SharedEntity) -> u8 {
 /// server -> client. Each entry carries the fields that changed since
 /// `baseline` (all of them for an id not in it), so a player standing still
 /// costs 3 bytes instead of 40. The players come first, then the shared
-/// entities, each part with its own count. The receiver needs the same
-/// baseline: what the server last sent it, in order, which a WebSocket
-/// guarantees. Make the snapshot the baseline once the frame is on its way.
+/// entities, each part with its own count. `base` is the tick of the snapshot
+/// `baseline` is, or 0 for an empty one: the receiver decodes against the
+/// snapshot of that tick, which it must still have ([`History`]).
 pub fn encode_snapshot<'a, 'b, P, E>(
     tick: u32,
+    base: u32,
     players: P,
     entities: E,
     baseline: &Baseline,
@@ -347,6 +402,7 @@ where
     let mut out = Vec::with_capacity(SNAPSHOT_HEADER + 2 + 8 * (3 + STATE_SIZE));
     out.push(bin::SNAPSHOT);
     out.extend_from_slice(&tick.to_le_bytes());
+    out.extend_from_slice(&base.to_le_bytes());
     out.extend_from_slice(&[0, 0]);
     let floats = |out: &mut Vec<u8>, values: &[f32]| {
         for f in values {
@@ -382,7 +438,7 @@ where
         }
         count += 1;
     }
-    out[5..7].copy_from_slice(&count.to_le_bytes());
+    out[9..11].copy_from_slice(&count.to_le_bytes());
 
     let at = out.len();
     out.extend_from_slice(&[0, 0]);
@@ -500,22 +556,28 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Reads a snapshot written against `baseline` (what this client decoded
-/// from the previous one). Gives the full state of everything in it; see
-/// [`Snapshot::baseline`] for the next one. `None` when the frame is
+/// The tick and the base of a snapshot frame, to find the baseline to
+/// decode it against. `None` when it is not a snapshot frame.
+pub fn snapshot_ticks(buf: &[u8]) -> Option<(u32, u32)> {
+    if buf.len() < SNAPSHOT_HEADER || buf[0] != bin::SNAPSHOT {
+        return None;
+    }
+    let word = |o: usize| u32::from_le_bytes([buf[o], buf[o + 1], buf[o + 2], buf[o + 3]]);
+    Some((word(1), word(5)))
+}
+
+/// Reads a snapshot written against `baseline`: the snapshot its `base` names
+/// ([`snapshot_ticks`]), or an empty one for base 0. Gives the full state of
+/// everything in it; see [`Snapshot::baseline`]. `None` when the frame is
 /// malformed: wrong type or length, unknown field bits, an entry that leaves
 /// fields out for an id not in `baseline`, the same id twice in one part,
 /// or a non-finite number.
 pub fn decode_snapshot(buf: &[u8], baseline: &Baseline) -> Option<Snapshot> {
-    if buf.len() < SNAPSHOT_HEADER || buf[0] != bin::SNAPSHOT {
-        return None;
-    }
-    let mut r = Reader { buf, at: 1 };
-    let tick = r
-        .take(4)
-        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))?;
+    let (tick, base) = snapshot_ticks(buf)?;
+    let mut r = Reader { buf, at: 9 };
     let mut snapshot = Snapshot {
         tick,
+        base,
         ..Snapshot::default()
     };
 
@@ -679,6 +741,29 @@ pub struct ClientResource {
     pub scripts: Vec<ClientScript>,
 }
 
+/// The UDP side channel a server offers in `welcome` (docs/transport.md).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UdpOffer {
+    /// 64 random bits as 16 hex digits, in front of every datagram of this
+    /// connection. Hex because JSON numbers lose precision past 2^53.
+    pub key: String,
+}
+
+impl UdpOffer {
+    pub fn new(key: u64) -> UdpOffer {
+        UdpOffer {
+            key: format!("{key:016x}"),
+        }
+    }
+
+    /// The key as a number; `None` when it is not 16 hex digits.
+    pub fn key(&self) -> Option<u64> {
+        (self.key.len() == 16)
+            .then(|| u64::from_str_radix(&self.key, 16).ok())
+            .flatten()
+    }
+}
+
 /// JSON control messages. The `t` field selects the variant.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "lowercase")]
@@ -720,6 +805,9 @@ pub enum Msg {
         /// relays no voice: a client must then send no `VOICE` frames.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         voice_range: Option<f32>,
+        /// Present when the server takes datagrams on its UDP port.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        udp: Option<UdpOffer>,
     },
     /// server -> client, instead of `welcome`; the connection is closed after it.
     Reject {
@@ -762,6 +850,12 @@ pub enum Msg {
     Seated {
         vehicle: u16,
         seat: u8,
+    },
+    /// client -> server: whether binding the UDP side channel worked. With
+    /// `ok` the server sends snapshots in datagrams; without, it goes back
+    /// to the WebSocket for the rest of the connection.
+    Udp {
+        ok: bool,
     },
     /// server -> client: a `seat` request that was refused, with why.
     #[serde(rename = "seat_refused")]
@@ -883,7 +977,7 @@ mod tests {
     }
 
     fn players(baseline: &Baseline, list: &[(u16, EntityState)]) -> Vec<u8> {
-        encode_snapshot(1, list.iter().map(|(id, s)| (*id, s)), [], baseline)
+        encode_snapshot(1, 0, list.iter().map(|(id, s)| (*id, s)), [], baseline)
     }
 
     fn snap(
@@ -893,6 +987,7 @@ mod tests {
     ) -> Snapshot {
         Snapshot {
             tick,
+            base: 0,
             players,
             entities,
         }
@@ -906,17 +1001,17 @@ mod tests {
             ..Default::default()
         };
         let none = Baseline::default();
-        let buf = encode_snapshot(42, [(1u16, &a), (65535u16, &b)], [], &none);
+        let buf = encode_snapshot(42, 0, [(1u16, &a), (65535u16, &b)], [], &none);
         // Header, per player an id, a mask, the 38 bytes of a full state and
         // the 3 of its seat, then an empty entities part.
-        assert_eq!(buf.len(), 7 + 2 * (2 + 1 + 38 + 3) + 2);
-        assert_eq!(buf[9], fields::ALL);
+        assert_eq!(buf.len(), 11 + 2 * (2 + 1 + 38 + 3) + 2);
+        assert_eq!(buf[13], fields::ALL);
         assert_eq!(
             decode_snapshot(&buf, &none),
             Some(snap(42, vec![(1, a), (65535, b)], vec![]))
         );
         assert_eq!(
-            decode_snapshot(&encode_snapshot(3, [], [], &none), &none),
+            decode_snapshot(&encode_snapshot(3, 0, [], [], &none), &none),
             Some(snap(3, vec![], vec![]))
         );
         assert!(decode_snapshot(&buf[..buf.len() - 1], &none).is_none());
@@ -940,9 +1035,9 @@ mod tests {
         };
         let buf = players(&baseline, &[(1, still), (2, moved)]);
         // Player 1 stood still: id and an empty mask. Player 2 only moved.
-        assert_eq!(buf.len(), 7 + 3 + (3 + 12) + 2);
-        assert_eq!(buf[9], 0);
-        assert_eq!(buf[12], fields::POSITION);
+        assert_eq!(buf.len(), 11 + 3 + (3 + 12) + 2);
+        assert_eq!(buf[13], 0);
+        assert_eq!(buf[16], fields::POSITION);
         assert_eq!(
             decode_snapshot(&buf, &baseline),
             Some(snap(1, vec![(1, still), (2, moved)], vec![]))
@@ -982,7 +1077,7 @@ mod tests {
             ),
         ] {
             let buf = players(&baseline, &[(1, change)]);
-            assert_eq!(buf[9], mask);
+            assert_eq!(buf[13], mask);
             assert_eq!(
                 decode_snapshot(&buf, &baseline),
                 Some(snap(1, vec![(1, change)], vec![]))
@@ -1011,9 +1106,9 @@ mod tests {
     fn shared_entities_follow_the_players_with_the_same_delta_scheme() {
         let player = sample();
         let none = Baseline::default();
-        let first = encode_snapshot(5, [(1, &player)], [(700, &car())], &none);
+        let first = encode_snapshot(5, 0, [(1, &player)], [(700, &car())], &none);
         // An entity entry in full: id, mask, 4 x 12 bytes of floats, model, owner, flags.
-        assert_eq!(first.len(), 7 + (3 + 38 + 3) + 2 + (3 + 48 + 8 + 2 + 2));
+        assert_eq!(first.len(), 11 + (3 + 38 + 3) + 2 + (3 + 48 + 8 + 2 + 2));
         let decoded = decode_snapshot(&first, &none).unwrap();
         assert_eq!(decoded, snap(5, vec![(1, player)], vec![(700, car())]));
 
@@ -1023,15 +1118,15 @@ mod tests {
             owner: 3,
             ..car()
         };
-        let next = encode_snapshot(6, [(1, &player)], [(700, &turned)], &baseline);
-        assert_eq!(next.len(), 7 + 3 + 2 + (3 + 12 + 2));
-        assert_eq!(next[12 + 2], entity_fields::ROTATION | entity_fields::OWNER);
+        let next = encode_snapshot(6, 0, [(1, &player)], [(700, &turned)], &baseline);
+        assert_eq!(next.len(), 11 + 3 + 2 + (3 + 12 + 2));
+        assert_eq!(next[16 + 2], entity_fields::ROTATION | entity_fields::OWNER);
         assert_eq!(
             decode_snapshot(&next, &baseline),
             Some(snap(6, vec![(1, player)], vec![(700, turned)]))
         );
         // A player id and an entity id may be the same number: two spaces.
-        let both = encode_snapshot(7, [(9, &player)], [(9, &car())], &none);
+        let both = encode_snapshot(7, 0, [(9, &player)], [(9, &car())], &none);
         assert_eq!(
             decode_snapshot(&both, &none).unwrap().entities,
             vec![(9, car())]
@@ -1072,14 +1167,14 @@ mod tests {
         let delta = players(&baseline, &[(1, still)]);
         // A partial entry for an id the decoder has no state for.
         assert!(decode_snapshot(&delta, &none).is_none());
-        let entity_delta = encode_snapshot(1, [], [(2, &car())], &baseline);
+        let entity_delta = encode_snapshot(1, 0, [], [(2, &car())], &baseline);
         assert!(decode_snapshot(&entity_delta, &none).is_none());
         // Unknown field bits, for a player and for an entity.
         let mut bad = delta.clone();
-        bad[9] = 0x40;
+        bad[13] = 0x40;
         assert!(decode_snapshot(&bad, &baseline).is_none());
         let mut bad = entity_delta.clone();
-        bad[11] = 0x80;
+        bad[15] = 0x80;
         assert!(decode_snapshot(&bad, &baseline).is_none());
         // Trailing bytes, a missing entities part, and the same id twice.
         let mut long = delta.clone();
@@ -1098,7 +1193,53 @@ mod tests {
             wy: f32::INFINITY,
             ..car()
         };
-        assert!(decode_snapshot(&encode_snapshot(1, [], [(2, &spinning)], &none), &none).is_none());
+        assert!(
+            decode_snapshot(&encode_snapshot(1, 0, [], [(2, &spinning)], &none), &none).is_none()
+        );
+    }
+
+    #[test]
+    fn a_snapshot_names_its_base_and_decodes_against_an_older_one() {
+        let still = sample();
+        let walked = EntityState { x: 3.0, ..still };
+        let none = Baseline::default();
+        let mut history = History::default();
+        // Ticks 1 and 2 were sent; the client acknowledged only 1.
+        let one = decode_snapshot(&encode_snapshot(1, 0, [(1, &still)], [], &none), &none).unwrap();
+        history.push(1, one.baseline(), false);
+        history.push(2, Baseline::default(), false);
+        let frame = encode_snapshot(3, 1, [(1, &walked)], [], history.get(1).unwrap());
+        assert_eq!(snapshot_ticks(&frame), Some((3, 1)));
+        let decoded = decode_snapshot(&frame, history.get(1).unwrap()).unwrap();
+        assert_eq!((decoded.tick, decoded.base), (3, 1));
+        assert_eq!(decoded.players, vec![(1, walked)]);
+        assert_eq!(
+            snapshot_ticks(&[bin::STATE, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_history_keeps_the_newest_snapshots_and_remembers_which_were_sure() {
+        let mut history = History::default();
+        assert!(history.is_empty() && history.latest().is_none());
+        for tick in 1..=(HISTORY_LENGTH as u32 + 5) {
+            history.push(tick, Baseline::default(), tick % 2 == 0);
+        }
+        assert!(history.get(5).is_none(), "pushed out");
+        assert!(history.get(6).is_some());
+        let (tick, _, sure) = history.latest().unwrap();
+        assert_eq!((tick, sure), (HISTORY_LENGTH as u32 + 5, false));
+    }
+
+    #[test]
+    fn newer_follows_serial_number_order_across_the_wrap() {
+        assert!(newer(2, 1));
+        assert!(!newer(1, 2));
+        assert!(!newer(5, 5));
+        assert!(newer(0, u32::MAX));
+        assert!(newer(3, 0xFFFF_FFF0));
+        assert!(!newer(0xFFFF_FFF0, 3));
     }
 
     #[test]
@@ -1149,7 +1290,7 @@ mod tests {
         };
         assert_eq!(
             hello.encode(),
-            r#"{"t":"hello","proto":5,"name":"Alice","build":"x"}"#
+            r#"{"t":"hello","proto":6,"name":"Alice","build":"x"}"#
         );
         let welcome = Msg::Welcome {
             id: 2,
@@ -1157,6 +1298,7 @@ mod tests {
             server_name: "S".into(),
             tick_rate: 20,
             max_players: 32,
+            udp: None,
             players: vec![],
             resources: vec![],
             voice_range: None,

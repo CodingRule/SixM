@@ -29,12 +29,13 @@ use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::Serialize;
 use serde_json::Value;
+use sixm_protocol::udp::{self, FromClient};
 use sixm_protocol::{
-    bin, decode_entity_state, decode_state, encode_snapshot, sanitize_name, Baseline,
-    ClientResource, EntityState, Msg, SharedEntity, DEFAULT_PORT, MAX_EVENT_NAME_LENGTH,
-    MAX_JSON_FRAME, PROTOCOL_VERSION,
+    bin, decode_entity_state, decode_state, encode_snapshot, newer, sanitize_name, Baseline,
+    ClientResource, EntityState, History, Msg, SharedEntity, UdpOffer, DEFAULT_PORT,
+    MAX_EVENT_NAME_LENGTH, MAX_JSON_FRAME, PROTOCOL_VERSION,
 };
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::{mpsc, oneshot, watch, Notify};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, sleep_until, timeout, Instant};
@@ -58,6 +59,8 @@ const SEND_BACKLOG_LIMIT: usize = 16 * 1024 * 1024;
 const VOICE_RATE: f64 = 60.0;
 const VOICE_BURST: f64 = 120.0;
 const FLUSH_GRACE: Duration = Duration::from_millis(250);
+/// A player's binds closer together than this are dropped.
+const BIND_INTERVAL: Duration = Duration::from_millis(100);
 
 type WsStream = WebSocketStream<TokioIo<Upgraded>>;
 type HttpResponse = Response<Full<Bytes>>;
@@ -124,6 +127,9 @@ pub struct ServerOptions {
     pub entity_reach: f32,
     /// Where the ban list is kept; `None` keeps it in memory only.
     pub ban_file: Option<std::path::PathBuf>,
+    /// Take UDP datagrams on the TCP endpoint's address and port
+    /// (`sv_udp`; docs/transport.md).
+    pub udp: bool,
 }
 
 impl Default for ServerOptions {
@@ -156,6 +162,7 @@ impl Default for ServerOptions {
             owner_timeout_ms: 2000,
             entity_reach: 5.0,
             ban_file: None,
+            udp: true,
         }
     }
 }
@@ -286,6 +293,8 @@ impl Server {
                 stopped: Notify::new(),
                 shutdown,
                 open_sockets: Cell::new(0),
+                udp_enabled: options.udp,
+                udp: RefCell::new(None),
             }),
         })
     }
@@ -303,26 +312,76 @@ impl Server {
                 ));
             }
         }
-        let listener = std::net::TcpListener::bind((inner.host.as_str(), inner.requested_port))?;
+        let host = inner.host.as_str();
+        let bind_udp = |port: u16| {
+            std::net::UdpSocket::bind((host, port))
+                .and_then(|s| s.set_nonblocking(true).map(|()| s))
+                .and_then(UdpSocket::from_std)
+        };
+        let (listener, udp) = if inner.udp_enabled && inner.requested_port == 0 {
+            // Any free port: look for a number free on both, since the system
+            // may hold a UDP number whose TCP twin is free (Windows reserves
+            // ranges per protocol). After a few tries, TCP alone.
+            let mut found = None;
+            for _ in 0..16 {
+                let listener = std::net::TcpListener::bind((host, 0))?;
+                let udp = bind_udp(listener.local_addr()?.port());
+                let both = udp.is_ok();
+                found = Some((listener, udp));
+                if both {
+                    break;
+                }
+            }
+            found.expect("at least one try")
+        } else {
+            let listener = std::net::TcpListener::bind((host, inner.requested_port))?;
+            let udp = if inner.udp_enabled {
+                bind_udp(listener.local_addr()?.port())
+            } else {
+                Err(std::io::Error::other("off"))
+            };
+            (listener, udp)
+        };
         listener.set_nonblocking(true)?;
         let listener = TcpListener::from_std(listener)?;
         let port = listener.local_addr()?.port();
+        // A server that cannot have the UDP port runs without, over the WebSocket only.
+        let udp_socket = match udp {
+            Ok(socket) => Some(Rc::new(socket)),
+            Err(err) => {
+                if inner.udp_enabled {
+                    inner.log.warn(format!(
+                        "UDP port {port} unavailable ({err}); players use the WebSocket only"
+                    ));
+                }
+                None
+            }
+        };
 
         inner.lifecycle.set(Lifecycle::Running);
         inner.running.set(true);
-        let tasks = vec![
+        let mut tasks = vec![
             tokio::task::spawn_local(inner.clone().accept_loop(listener)),
             tokio::task::spawn_local(inner.clone().tick_loop()),
             tokio::task::spawn_local(inner.clone().heartbeat_loop()),
         ];
+        if let Some(socket) = udp_socket {
+            *inner.udp.borrow_mut() = Some(socket.clone());
+            tasks.push(tokio::task::spawn_local(inner.clone().udp_loop(socket)));
+        }
         {
             let mut st = inner.state.borrow_mut();
             st.bound_port = Some(port);
             st.started_at = Some(Instant::now());
             st.tasks = tasks;
         }
+        let udp = if inner.udp.borrow().is_some() {
+            ", UDP too"
+        } else {
+            ""
+        };
         inner.log.info(format!(
-            "\"{}\" listening on {}:{port} ({} Hz, {} slots)",
+            "\"{}\" listening on {}:{port} ({} Hz, {} slots{udp})",
             inner.name, inner.host, inner.tick_rate, inner.max_players
         ));
         Ok(port)
@@ -358,6 +417,7 @@ impl Server {
         for task in tasks {
             let _ = task.await;
         }
+        inner.udp.borrow_mut().take();
         let _ = inner.shutdown.send(true); // ends idle HTTP connections
 
         // Give clients a moment to complete the close handshake, then cut them off.
@@ -536,6 +596,16 @@ impl Server {
     /// Gets `player` out of their vehicle. Gives whether they were in one.
     pub fn unseat_player(&self, player: u16) -> bool {
         self.inner.leave_vehicle(player)
+    }
+
+    /// Whether player `id` gets its snapshots over UDP.
+    pub fn uses_udp(&self, id: u16) -> bool {
+        self.inner
+            .state
+            .borrow()
+            .players
+            .get(&id)
+            .is_some_and(|p| p.udp_active)
     }
 
     /// The vehicle and seat of `player`, if they sit in one.
@@ -922,9 +992,20 @@ struct Player {
     last_strike_at: Instant,
     last_seen: Instant,
     ping_sent_at: Option<Instant>,
-    /// What the last snapshot queued to this player held: the next one is
-    /// written against it.
-    baseline: Baseline,
+    /// The last snapshots sent to this player: the next one is written
+    /// against one of them.
+    sent: History,
+    /// The newest snapshot this player acknowledged over UDP.
+    acked: Option<u32>,
+    /// This connection's UDP key, when the server offered UDP.
+    udp_key: Option<u64>,
+    /// Where this player's datagrams come from, set by a bind.
+    udp_addr: Option<SocketAddr>,
+    /// The client said binding worked: snapshots go in datagrams.
+    udp_active: bool,
+    /// The `seq` of the last datagram taken from this player.
+    udp_seq: Option<u32>,
+    last_bind: Option<Instant>,
     event_bucket: TokenBucket,
     state_bucket: TokenBucket,
     voice_bucket: TokenBucket,
@@ -974,6 +1055,8 @@ struct State {
     entities: BTreeMap<u16, ServerEntity>,
     /// The id the next entity is given, if free; see [`Server::create_entity`].
     next_entity_id: u16,
+    /// Each joined player's UDP key.
+    udp_keys: HashMap<u64, u16>,
 }
 
 /// A shared entity as the server keeps it.
@@ -1071,6 +1154,9 @@ struct Inner {
     shutdown: watch::Sender<bool>,
     /// Tasks currently holding a client socket (HTTP or WebSocket).
     open_sockets: Cell<usize>,
+    udp_enabled: bool,
+    /// The UDP socket, while running with UDP.
+    udp: RefCell<Option<Rc<UdpSocket>>>,
 }
 
 /// Counts a task that holds a client socket for as long as it lives.
@@ -1220,7 +1306,14 @@ impl Inner {
 
     /// Remove a player from the world. `hard` skips the close handshake.
     fn drop_player(&self, id: u16, reason: &str, hard: bool) {
-        let Some(player) = self.state.borrow_mut().players.remove(&id) else {
+        let Some(player) = ({
+            let mut st = self.state.borrow_mut();
+            let player = st.players.remove(&id);
+            if let Some(key) = player.as_ref().and_then(|p| p.udp_key) {
+                st.udp_keys.remove(&key);
+            }
+            player
+        }) else {
             return;
         };
         let conn = &player.conn;
@@ -1793,6 +1886,15 @@ impl Inner {
         let joined = {
             let mut st = self.state.borrow_mut();
             lowest_free_id(&st.players, self.max_players).map(|id| {
+                let udp_key = self.udp.borrow().is_some().then(|| loop {
+                    let key = random_key();
+                    if key != 0 && !st.udp_keys.contains_key(&key) {
+                        break key;
+                    }
+                });
+                if let Some(key) = udp_key {
+                    st.udp_keys.insert(key, id);
+                }
                 let welcome = Msg::Welcome {
                     id,
                     name: name.to_string(),
@@ -1809,6 +1911,7 @@ impl Inner {
                         .collect(),
                     resources: st.client_resources.clone(),
                     voice_range: (self.voice_range > 0.0).then_some(self.voice_range),
+                    udp: udp_key.map(UdpOffer::new),
                 };
                 let now = Instant::now();
                 let player = Player {
@@ -1825,7 +1928,13 @@ impl Inner {
                     last_strike_at: now,
                     last_seen: now,
                     ping_sent_at: None,
-                    baseline: Baseline::default(),
+                    sent: History::default(),
+                    acked: None,
+                    udp_key,
+                    udp_addr: None,
+                    udp_active: false,
+                    udp_seq: None,
+                    last_bind: None,
                     event_bucket: TokenBucket::new(self.limits.event_rate, self.limits.event_burst),
                     state_bucket: TokenBucket::new(self.limits.state_rate, self.limits.state_rate),
                     voice_bucket: TokenBucket::new(VOICE_RATE, VOICE_BURST),
@@ -1947,6 +2056,22 @@ impl Inner {
                     );
                 }
             }
+            "udp" => {
+                if !self.take_event_token(id) {
+                    self.kick(id, "event rate limit");
+                    return;
+                }
+                let Some(ok) = msg.get("ok").and_then(Value::as_bool) else {
+                    return self.strike(id, "bad udp message");
+                };
+                if let Some(p) = self.state.borrow_mut().players.get_mut(&id) {
+                    // Only a bound player can switch, and a client that gave up stays off.
+                    p.udp_active = ok && p.udp_addr.is_some();
+                    if !ok {
+                        p.udp_addr = None;
+                    }
+                }
+            }
             "ping" => {
                 let Some(Value::Number(ts)) = msg.get("ts") else {
                     return self.strike(id, "bad ping");
@@ -2043,6 +2168,80 @@ impl Inner {
         }
     }
 
+    // -------------------------------------------------------------------- udp
+
+    async fn udp_loop(self: Rc<Self>, socket: Rc<UdpSocket>) {
+        let mut buf = vec![0u8; 2048];
+        loop {
+            match socket.recv_from(&mut buf).await {
+                Ok((n, from)) => self.on_datagram(&socket, &buf[..n], from),
+                // On Windows an ICMP "port unreachable" for an earlier send
+                // surfaces as an error here; it says nothing about this socket.
+                Err(_) => tokio::task::yield_now().await,
+            }
+        }
+    }
+
+    /// One datagram. Anything not from a joined player's key is dropped
+    /// without an answer, so the port cannot be used to reflect traffic.
+    fn on_datagram(&self, socket: &UdpSocket, buf: &[u8], from: SocketAddr) {
+        let Some((key, datagram)) = udp::read_from_client(buf) else {
+            return;
+        };
+        let frame = {
+            let mut st = self.state.borrow_mut();
+            let Some(&id) = st.udp_keys.get(&key) else {
+                return;
+            };
+            let Some(p) = st.players.get_mut(&id) else {
+                return;
+            };
+            let now = Instant::now();
+            match datagram {
+                FromClient::Bind => {
+                    if p.last_bind
+                        .is_some_and(|at| now.duration_since(at) < BIND_INTERVAL)
+                    {
+                        return;
+                    }
+                    p.last_bind = Some(now);
+                    if p.udp_addr != Some(from) {
+                        // A new address starts a new sequence.
+                        p.udp_seq = None;
+                    }
+                    p.udp_addr = Some(from);
+                    let _ = socket.try_send_to(&udp::bind_ack(key), from);
+                    return;
+                }
+                FromClient::Data { seq, ack, frame } => {
+                    if p.udp_addr != Some(from) {
+                        return; // only a bind moves a player
+                    }
+                    if p.udp_seq.is_some_and(|last| !newer(seq, last)) {
+                        return; // duplicate or late
+                    }
+                    p.udp_seq = Some(seq);
+                    p.last_seen = now;
+                    // Only a snapshot that was sent, and newer than the last acknowledged.
+                    if ack != 0
+                        && p.acked.map_or(true, |last| newer(ack, last))
+                        && p.sent.get(ack).is_some()
+                    {
+                        p.acked = Some(ack);
+                    }
+                    (id, frame)
+                }
+            }
+        };
+        let (id, frame) = frame;
+        match frame.first() {
+            None => {}
+            Some(&bin::STATE) => self.on_state(id, frame),
+            Some(&bin::ENTITY_STATE) => self.on_entity_state(id, frame),
+            Some(_) => self.strike(id, "bad datagram"),
+        }
+    }
+
     // ------------------------------------------------------ heartbeat and tick
 
     async fn heartbeat_loop(self: Rc<Self>) {
@@ -2131,6 +2330,8 @@ impl Inner {
 
         let mut players: Vec<(u16, &EntityState)> = Vec::with_capacity(visible.len());
         let mut entities: Vec<(u16, &SharedEntity)> = Vec::with_capacity(shared.len());
+        let socket = self.udp.borrow().clone();
+        let empty = Baseline::default();
         for p in st.players.values_mut() {
             players.clear();
             entities.clear();
@@ -2159,27 +2360,58 @@ impl Inner {
                         .map(|(id, e)| (*id, e)),
                 );
             }
-            if players.is_empty() && entities.is_empty() && p.baseline.is_empty() {
+            // The base: a snapshot the client is known to have. Over UDP that is
+            // the last one it acknowledged; over the WebSocket the last one sent,
+            // unless that went in a datagram (just after leaving UDP).
+            let acked = p.acked.and_then(|t| p.sent.get(t).map(|b| (t, b)));
+            let (base, baseline) = match p.sent.latest() {
+                Some((t, b, true)) if !p.udp_active => (t, b),
+                _ => acked.unwrap_or((0, &empty)),
+            };
+            if players.is_empty() && entities.is_empty() && baseline.is_empty() {
                 continue;
             }
-            // A client that is not keeping up gets fewer snapshots, not a longer queue.
-            if p.conn.queued.get() > SNAPSHOT_BACKLOG_LIMIT {
-                continue;
-            }
-            // Skipped snapshots (above) leave the baseline as it was: the
-            // client still holds the last one it was sent.
+            let tick = tick as u32;
             let frame = encode_snapshot(
-                tick as u32,
+                tick,
+                base,
                 players.iter().copied(),
                 entities.iter().copied(),
-                &p.baseline,
+                baseline,
             );
-            if p.conn.enqueue(Message::Binary(frame.into())).is_ok() {
-                p.baseline = Baseline {
+            let datagrams = match (&socket, p.udp_active, p.udp_addr, p.udp_key) {
+                (Some(socket), true, Some(addr), Some(key)) => {
+                    udp::snapshot_datagrams(key, &frame).map(|d| (socket, addr, d))
+                }
+                _ => None,
+            };
+            let sure = match datagrams {
+                Some((socket, addr, datagrams)) => {
+                    for datagram in datagrams {
+                        // A full socket buffer drops it, like the network would.
+                        let _ = socket.try_send_to(&datagram, addr);
+                    }
+                    false
+                }
+                None => {
+                    // A client that is not keeping up gets fewer snapshots, not a
+                    // longer queue. A skipped snapshot is not in the history.
+                    if p.conn.queued.get() > SNAPSHOT_BACKLOG_LIMIT
+                        || p.conn.enqueue(Message::Binary(frame.into())).is_err()
+                    {
+                        continue;
+                    }
+                    true
+                }
+            };
+            p.sent.push(
+                tick,
+                Baseline {
                     players: players.iter().map(|(id, s)| (*id, **s)).collect(),
                     entities: entities.iter().map(|(id, e)| (*id, **e)).collect(),
-                };
-            }
+                },
+                sure,
+            );
         }
     }
 
@@ -2418,6 +2650,13 @@ async fn wait_for(
 }
 
 /// Ids are handed out from 1; `players` is ordered, so the first gap is the lowest free one.
+/// 64 bits from the operating system's random source.
+fn random_key() -> u64 {
+    let mut bytes = [0u8; 8];
+    getrandom::fill(&mut bytes).expect("the operating system's random source works");
+    u64::from_le_bytes(bytes)
+}
+
 fn lowest_free_id(players: &BTreeMap<u16, Player>, max_players: u32) -> Option<u16> {
     let mut free: u32 = 1;
     for id in players.keys() {

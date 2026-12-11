@@ -7,7 +7,9 @@ public: SixM is pre-alpha.
 
 - A machine that stays on, running 64-bit Windows or Linux. Use the release archive for your system, or build from
   source on any system with a Rust toolchain (see the [README](../README.md#quick-start)).
-- One **TCP** port, `30120` by default. HTTP and the game connection share it. No UDP port is used.
+- One port number, `30120` by default, on **TCP and UDP**. HTTP and the game connection share the TCP port; the UDP
+  port carries positions ([transport.md](transport.md)). Without UDP, players still play over TCP alone, with more
+  stutter on a lossy connection; `sv_udp false` turns it off.
 - Little else. `sixm-server` is a single executable (about 4 MB on Windows) with nothing to install beside it,
   and a full 32-player server measured about 13 MB of memory on a Windows desktop PC.
 
@@ -84,12 +86,13 @@ yourself, run this in an administrator PowerShell:
 
 ```powershell
 New-NetFirewallRule -DisplayName "SixM server" -Direction Inbound -Protocol TCP -LocalPort 30120 -Action Allow
+New-NetFirewallRule -DisplayName "SixM server (UDP)" -Direction Inbound -Protocol UDP -LocalPort 30120 -Action Allow
 ```
 
 ## Let players on the internet join
 
 1. Give the server machine a fixed local address (a DHCP reservation in your router).
-2. In the router, forward **TCP 30120** to that address.
+2. In the router, forward **TCP 30120** and **UDP 30120** to that address.
 3. Give players your public IP address, or a DNS name that points at it.
 
 Some internet providers put customers behind carrier-grade NAT, where port forwarding cannot work. In that case rent

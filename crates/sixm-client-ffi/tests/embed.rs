@@ -256,7 +256,8 @@ impl Embedded {
             secure: 0,
             run_scripts: 1,
             allow_natives: u8::from(with_game),
-            reserved: [0; 3],
+            udp: 0,
+            reserved: [0; 2],
             host: address.as_ptr(),
             name: name.as_ptr(),
             build: build.as_ptr(),
@@ -658,7 +659,8 @@ fn a_host_built_before_the_vehicle_callbacks_still_connects() {
         secure: 0,
         run_scripts: 1,
         allow_natives: 0,
-        reserved: [0; 3],
+        udp: 0,
+        reserved: [0; 2],
         host: address.as_ptr(),
         name: name.as_ptr(),
         build: std::ptr::null(),
@@ -690,4 +692,39 @@ fn the_structs_have_the_layout_the_header_documents() {
     assert_eq!(offset_of!(SixmVehicleState, model), 56);
     assert_eq!(size_of::<SixmVehicle>(), 72);
     assert_eq!(offset_of!(SixmVehicle, state), 8);
+}
+
+#[test]
+fn a_host_that_asks_for_udp_gets_it_and_one_that_does_not_stays_on_the_websocket() {
+    let server = Server::start("udp");
+    let (host, other) = (Host::default(), Host::default());
+    let address = CString::new("127.0.0.1").unwrap();
+    let make = |name: &CString, udp: u8, host: &Host| {
+        let options = SixmOptions {
+            struct_size: std::mem::size_of::<SixmOptions>() as u32,
+            port: server.port,
+            secure: 0,
+            run_scripts: 0,
+            allow_natives: 0,
+            udp,
+            reserved: [0; 2],
+            host: address.as_ptr(),
+            name: name.as_ptr(),
+            build: std::ptr::null(),
+        };
+        let client = unsafe { sixm_client_create(&options, &callbacks(host, false)) };
+        assert!(!client.is_null());
+        Embedded { client }
+    };
+    let (alice, bob) = (CString::new("Alice").unwrap(), CString::new("Bob").unwrap());
+    let with = make(&alice, 1, &host);
+    with.connect();
+    let without = make(&bob, 0, &other);
+    without.connect();
+    with.pump_until("UDP", || unsafe {
+        sixm_client_pump(without.client);
+        sixm_client_uses_udp(with.client) == 1
+    });
+    assert_eq!(unsafe { sixm_client_uses_udp(without.client) }, 0);
+    assert_eq!(unsafe { sixm_client_uses_udp(std::ptr::null()) }, 0);
 }

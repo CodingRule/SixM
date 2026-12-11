@@ -18,6 +18,8 @@ Usage: sixm-client [options]
       --pos <x,y,z>      starting position         (default: 0,0,0)
       --wander           walk around at random
       --secure           connect with TLS (for servers behind a TLS reverse proxy)
+      --udp, --no-udp    use the server's UDP port for positions, or not
+                         (default: on, off with --secure: datagrams are not encrypted)
       --bots <count>     load test: join as <count> wandering players named
                          <name>-1, <name>-2, ... and print statistics
       --spread <metres>  bots start within this distance of --pos  (default: 100)
@@ -71,6 +73,7 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Option<Args>, String
         bot_scripts: false,
     };
     let mut argv = argv.peekable();
+    let mut udp: Option<bool> = None;
     while let Some(arg) = argv.next() {
         let (flag, inline) = match arg.split_once('=') {
             Some((f, v)) if f.starts_with("--") => (f.to_string(), Some(v.to_string())),
@@ -129,9 +132,12 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Option<Args>, String
             }
             "--bot-scripts" => args.bot_scripts = true,
             "--secure" => args.options.secure = true,
+            "--udp" => udp = Some(true),
+            "--no-udp" => udp = Some(false),
             other => return Err(format!("unknown option {other}")),
         }
     }
+    args.options.udp = udp.unwrap_or(!args.options.secure);
     if args.options.port == 0 {
         args.options.port = DEFAULT_PORT;
     }

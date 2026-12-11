@@ -507,8 +507,13 @@ fn handshake_welcome_carries_id_server_info_existing_players_and_resources() {
             .unwrap()
             .as_millis() as u64;
         let a = Client::join(port, "  Alice\u{7}  ").await;
+        // The UDP key is random: 16 hex digits, different for Bob below.
+        let mut welcome = a.welcome.clone();
+        let key = welcome["udp"]["key"].as_str().unwrap().to_string();
+        assert!(key.len() == 16 && key.chars().all(|c| c.is_ascii_hexdigit()));
+        welcome.as_object_mut().unwrap().remove("udp");
         assert_eq!(
-            a.welcome,
+            welcome,
             json!({
                 "t": "welcome", "id": 1, "name": "Alice", "serverName": "Test Box", "tickRate": 30, "maxPlayers": 8, "voiceRange": 15.0,
                 "players": [],
@@ -531,6 +536,7 @@ fn handshake_welcome_carries_id_server_info_existing_players_and_resources() {
         let b = Client::join(port, "Bob").await;
         assert_eq!(b.id, 2);
         assert_eq!(b.welcome["players"], json!([{ "id": 1, "name": "Alice" }]));
+        assert_ne!(b.welcome["udp"]["key"].as_str(), Some(key.as_str()));
         assert_eq!(server.player_ids(), [1, 2]);
 
         // The ws-level ping sent at join yields a measured round trip.
