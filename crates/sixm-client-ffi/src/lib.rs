@@ -234,7 +234,13 @@ pub struct SixmOptions {
     pub name: *const c_char,
     /// Free text identifying the host program, shown in the server's log. May be null.
     pub build: *const c_char,
+    /// File holding the player key, created when missing (docs/identity.md).
+    /// Null, as in a host built before it: join without a key.
+    pub key_file: *const c_char,
 }
+
+/// The size of `SixmOptions` before `key_file`: hosts built then are accepted.
+const OPTIONS_V1_SIZE: usize = std::mem::offset_of!(SixmOptions, key_file);
 
 /// Text for the host: valid UTF-8 with no interior NUL.
 fn c_text(text: &str) -> CString {
@@ -469,7 +475,7 @@ pub unsafe extern "C" fn sixm_client_create(
         else {
             return std::ptr::null_mut();
         };
-        if (options.struct_size as usize) < std::mem::size_of::<SixmOptions>()
+        if (options.struct_size as usize) < OPTIONS_V1_SIZE
             || callbacks.is_some_and(|c| (c.struct_size as usize) < CALLBACKS_V2_SIZE)
         {
             return std::ptr::null_mut();
@@ -505,6 +511,21 @@ pub unsafe extern "C" fn sixm_client_create(
             }
         }
         let callbacks = full;
+        let key_file = if options.struct_size as usize >= std::mem::size_of::<SixmOptions>() {
+            options.key_file
+        } else {
+            std::ptr::null()
+        };
+        // SAFETY: null or NUL-terminated per the contract.
+        let identity = match unsafe { text_arg(key_file) } {
+            Some(path) => {
+                match sixm_client::key_file::load_or_create(std::path::Path::new(&path)) {
+                    Ok(identity) => Some(identity),
+                    Err(_) => return std::ptr::null_mut(),
+                }
+            }
+            None => None,
+        };
 
         let defaults = ClientOptions::default();
         // SAFETY: the strings are NUL-terminated per the contract.
@@ -530,6 +551,7 @@ pub unsafe extern "C" fn sixm_client_create(
             secure: options.secure != 0,
             run_scripts: options.run_scripts != 0,
             allow_natives: options.allow_natives != 0,
+            identity,
         };
 
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread()

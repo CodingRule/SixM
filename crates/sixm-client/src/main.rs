@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 use std::io::BufRead;
+use std::path::Path;
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -18,6 +19,9 @@ Usage: sixm-client [options]
       --pos <x,y,z>      starting position         (default: 0,0,0)
       --wander           walk around at random
       --secure           connect with TLS (for servers behind a TLS reverse proxy)
+      --key <file>       the player key to prove to the server, created if the
+                         file does not exist; the server then knows this player
+                         as key:<public key> (bots share it)
       --bots <count>     load test: join as <count> wandering players named
                          <name>-1, <name>-2, ... and print statistics
       --spread <metres>  bots start within this distance of --pos  (default: 100)
@@ -129,6 +133,12 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Option<Args>, String
             }
             "--bot-scripts" => args.bot_scripts = true,
             "--secure" => args.options.secure = true,
+            "--key" => {
+                let path = value("--key")?;
+                let identity = sixm_client::key_file::load_or_create(Path::new(&path))
+                    .map_err(|e| format!("--key: {e}"))?;
+                args.options.identity = Some(identity);
+            }
             other => return Err(format!("unknown option {other}")),
         }
     }

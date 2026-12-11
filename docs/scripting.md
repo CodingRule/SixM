@@ -176,7 +176,7 @@ be passed in events.
 | `GetNumPlayers()` | S | Number of connected players |
 | `GetPlayerName(id)` | S | The player's name, or `nil` for an unknown id |
 | `GetPlayerPing(id)` | S | The player's ping in milliseconds (`0` until first measured), or `-1` for an unknown id |
-| `GetPlayerIdentifiers(id)` | S | List of identifiers for the player. Today that is one entry, `ip:<address>` |
+| `GetPlayerIdentifiers(id)` | S | List of identifiers for the player: `ip:<address>`, then `key:<public key>` when the player proved a player key ([identity.md](identity.md)) |
 | `GetPlayerEndpoint(id)` | S | The player's network endpoint as `address:port`, or `nil` for an unknown id |
 | `GetPlayerCoords(id)` | S | The player's position as a table with `x`, `y` and `z`, or `nil` for an unknown id |
 | `GetPlayerHeading(id)` | S | The player's heading in degrees (`0.0` for an unknown id) |

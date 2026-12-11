@@ -132,6 +132,10 @@ sv_proxies "127.0.0.1, 10.0.0.5"
 The client address is the right-most one in the header that is not itself a listed proxy, so a chain of two
 proxies works. `GetPlayerEndpoint` and the `ip:` identifier then show the player, not the proxy.
 
+The proxy must also pass the `Host` header on unchanged, which Caddy does: players' key proofs name the host they
+dialled. Set `sv_playerKeyHosts "play.example.com"` (or `sv_listing_address`) so the server knows that name is its
+own; see [identity.md](identity.md#which-host).
+
 Entries are single addresses, not ranges. A proxy that adds its own `X-Forwarded-For` line instead of appending
 to the client's is read correctly, and so is an entry with a port (`203.0.113.9:51234`). If the entry a proxy
 added is not an address at all, the server stops there and uses the proxy's address, rather than believe
@@ -170,7 +174,7 @@ Type these in the server console:
 | `help` | List the console commands |
 | `status` | Player count, tick and running resources, then each player's id, name, ping and address |
 | `kick <id> [reason]` | Remove a player |
-| `ban <id or identifier> [reason]` | Ban a player (every identifier they have) or one identifier such as `ip:203.0.113.7`, and remove whoever playing has it |
+| `ban <id or identifier> [reason]` | Ban a player (every identifier they have) or one identifier such as `ip:203.0.113.7` or `key:3b6a…`, and remove whoever playing has it |
 | `unban <identifier>` | Lift a ban |
 | `banlist` | List the bans |
 | `resources` | List resources and whether they are started |
@@ -185,8 +189,12 @@ way `quit` does.
 Bans are kept in `bans.json`, beside `server.cfg`, and last across restarts. A banned client is refused before
 it takes a slot, with the reason. The file is plain JSON you can edit while the server is stopped; if it cannot be
 read, the server refuses to start rather than run with no bans. Run without a configuration file, the server keeps
-bans in memory only. Today the only identifier is the address (`ip:`), so a ban follows an address, not a person:
-someone on a shared or changing address can be caught by another's ban, or get past their own.
+bans in memory only.
+
+A player who joined with a player key has two identifiers, `ip:` and `key:` ([identity.md](identity.md)). A ban on
+the key follows the player to any address, for as long as they keep that key; a ban on the address follows the
+address. `ban <player id>` bans both. A player without a key has only `ip:`, and `sv_requirePlayerKey true` keeps
+such players out.
 
 Clients that are already connected keep the client scripts they received when they joined, so after `restart` they
 have to reconnect to get new client code.
@@ -262,10 +270,10 @@ both.
 
 ## Limits to know before going public
 
-- **No accounts, and bans follow an address.** A player's only identifier is their IP address and names are not
-  unique. `ban` keeps an address out across restarts, but someone on a shared or changing address can be caught by
-  another's ban or get past their own; an identity that survives an IP change is still to come
-  ([#9](https://github.com/CodingRule/SixM/issues/9)). A resource can refuse connections in `playerConnecting`.
+- **No accounts.** A player key gives a player an identifier that survives an address change, but a player can
+  make a new key as easily as they can change address, and names are not unique. Plain `ws://` is not encrypted,
+  so someone on the network path can still act as a player. See [identity.md](identity.md). A resource can refuse
+  connections in `playerConnecting`.
 - **One database, shared by all resources.** There are no per-resource permissions, and statements run one at a
   time: a slow statement makes the other resources' statements wait, up to `sql_timeout`.
 - **No server list.** Players need your address.

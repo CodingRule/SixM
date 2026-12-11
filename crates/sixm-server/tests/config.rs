@@ -379,3 +379,30 @@ fn apply_config_reads_the_seat_reach() {
     assert_eq!(bad.settings.entity_reach, None);
     assert!(bad.errors[0].message.contains("sv_entityReach"));
 }
+
+#[test]
+fn apply_config_reads_the_player_key_settings_and_refuses_bad_ones() {
+    let s = settings_of(
+        "sv_requirePlayerKey true\nsv_playerKeyHosts \"play.example.com, 203.0.113.9:30120\"\n",
+    );
+    assert_eq!(s.require_player_key, Some(true));
+    assert_eq!(
+        s.player_key_hosts,
+        Some(vec![
+            "play.example.com".to_string(),
+            "203.0.113.9:30120".to_string()
+        ])
+    );
+    assert_eq!(
+        settings_of("set sv_requirePlayerKey 0\n").require_player_key,
+        Some(false)
+    );
+    for bad in [
+        "sv_requirePlayerKey maybe\n",
+        "sv_playerKeyHosts https://play.example.com\n",
+    ] {
+        let applied = apply_config(&parse_config(bad).commands);
+        assert_eq!(applied.settings, Settings::default(), "{bad}");
+        assert!(applied.errors[0].message.contains("sv_"), "{bad}");
+    }
+}

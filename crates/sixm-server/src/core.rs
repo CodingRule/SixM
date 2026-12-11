@@ -29,6 +29,7 @@ use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::Serialize;
 use serde_json::Value;
+use sixm_protocol::identity::{self, Proof};
 use sixm_protocol::{
     bin, decode_entity_state, decode_state, encode_snapshot, sanitize_name, Baseline,
     ClientResource, EntityState, Msg, SharedEntity, DEFAULT_PORT, MAX_EVENT_NAME_LENGTH,
@@ -124,6 +125,13 @@ pub struct ServerOptions {
     pub entity_reach: f32,
     /// Where the ban list is kept; `None` keeps it in memory only.
     pub ban_file: Option<std::path::PathBuf>,
+    /// Refuse players who do not prove they hold a key (`sv_requirePlayerKey`).
+    pub require_player_key: bool,
+    /// The hosts a player's key proof may name (`sv_playerKeyHosts`): the
+    /// addresses players reach this server by. Empty: the `Host` header of the
+    /// player's own request, which a server in the middle can choose
+    /// (docs/identity.md).
+    pub player_key_hosts: Vec<String>,
 }
 
 impl Default for ServerOptions {
@@ -154,6 +162,8 @@ impl Default for ServerOptions {
             max_pending_connections: None,
             max_entity_speed: 150.0,
             owner_timeout_ms: 2000,
+            require_player_key: false,
+            player_key_hosts: Vec::new(),
             entity_reach: 5.0,
             ban_file: None,
         }
@@ -269,6 +279,8 @@ impl Server {
                 stream_distance: options.stream_distance,
                 voice_range: options.voice_range,
                 trusted_proxies: options.trusted_proxies,
+                require_player_key: options.require_player_key,
+                player_key_hosts: options.player_key_hosts,
                 build: options.build,
                 tags: options.tags,
                 limits,
@@ -851,7 +863,12 @@ enum SendError {
 struct Conn {
     id: u64,
     endpoint: String,
-    identifiers: Vec<String>,
+    /// `ip:` first; `key:` is added when the hello proves a key.
+    identifiers: RefCell<Vec<String>>,
+    /// Sent in the upgrade response, for the client to sign (`identity`).
+    challenge: String,
+    /// The `Host` header of the upgrade request.
+    host_header: String,
     stage: Cell<Stage>,
     /// The joined player this socket belongs to, until that player is dropped.
     player: Cell<Option<u16>>,
@@ -940,7 +957,7 @@ impl Player {
             id: self.id,
             name: self.name.clone(),
             endpoint: self.conn.endpoint.clone(),
-            identifiers: self.conn.identifiers.clone(),
+            identifiers: self.conn.identifiers.borrow().clone(),
             ping: self.ping,
             state: self.state,
             has_state: self.has_state,
@@ -1052,6 +1069,8 @@ struct Inner {
     stream_distance: f32,
     voice_range: f32,
     trusted_proxies: Vec<std::net::IpAddr>,
+    require_player_key: bool,
+    player_key_hosts: Vec<String>,
     build: String,
     tags: Vec<String>,
     limits: Limits,
@@ -1722,11 +1741,25 @@ impl Inner {
             self.reject(conn, "invalid player name");
             return None;
         }
+        match msg.get("proof").filter(|p| !p.is_null()) {
+            Some(proof) => match self.check_proof(conn, proof) {
+                Ok(key) => conn.identifiers.borrow_mut().push(key),
+                Err(reason) => {
+                    self.reject(conn, reason);
+                    return None;
+                }
+            },
+            None if self.require_player_key => {
+                self.reject(conn, "this server requires a player key");
+                return None;
+            }
+            None => {}
+        }
         // Before a slot is looked at: a banned client never takes one.
         let banned = self
             .bans
             .borrow()
-            .find(&conn.identifiers)
+            .find(&conn.identifiers.borrow())
             .map(|b| b.reason.clone());
         if let Some(reason) = banned {
             self.reject(conn, &format!("banned: {reason}"));
@@ -1742,7 +1775,7 @@ impl Inner {
         let info = ConnectInfo {
             name: name.clone(),
             endpoint: conn.endpoint.clone(),
-            identifiers: conn.identifiers.clone(),
+            identifiers: conn.identifiers.borrow().clone(),
             build: truncated(msg.get("build"), 64),
             token: truncated(msg.get("token"), 4096),
         };
@@ -1764,6 +1797,26 @@ impl Inner {
             }
         }
         None
+    }
+
+    /// Checks the key proof of a hello; gives the `key:` identifier.
+    fn check_proof(&self, conn: &Conn, proof: &Value) -> Result<String, &'static str> {
+        let proof: Proof =
+            serde_json::from_value(proof.clone()).map_err(|_| "invalid player key proof")?;
+        let key = proof
+            .verify(&conn.challenge)
+            .map_err(|_| "invalid player key proof")?;
+        let ours = if self.player_key_hosts.is_empty() {
+            identity::host_matches(&proof.host, &conn.host_header)
+        } else {
+            self.player_key_hosts
+                .iter()
+                .any(|host| identity::host_matches(&proof.host, host))
+        };
+        if !ours {
+            return Err("player key proof is for another server");
+        }
+        Ok(key)
     }
 
     fn on_deferral(
@@ -2328,6 +2381,15 @@ impl Inner {
         // An IPv4 client on a dual-stack socket shows up as ::ffff:a.b.c.d.
         let ip = client_ip(remote.ip().to_canonical(), headers, &self.trusted_proxies);
         let endpoint = SocketAddr::new(ip, remote.port()).to_string();
+        let host_header = headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        let Ok(challenge) = identity::challenge() else {
+            return refusal(StatusCode::SERVICE_UNAVAILABLE);
+        };
+        let challenge_header = HeaderValue::from_str(&challenge).expect("hex is a valid header");
         let (tx, rx) = mpsc::unbounded_channel();
         let conn = {
             let mut st = self.state.borrow_mut();
@@ -2336,7 +2398,9 @@ impl Inner {
             let conn = Rc::new(Conn {
                 id: st.next_conn_id,
                 endpoint,
-                identifiers: vec![format!("ip:{ip}")],
+                identifiers: RefCell::new(vec![format!("ip:{ip}")]),
+                challenge,
+                host_header,
                 stage: Cell::new(Stage::Hello),
                 player: Cell::new(None),
                 pending: Cell::new(true),
@@ -2361,6 +2425,7 @@ impl Inner {
         headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
         headers.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
         headers.insert(header::SEC_WEBSOCKET_ACCEPT, accept);
+        headers.insert(identity::CHALLENGE_HEADER, challenge_header);
         res
     }
 

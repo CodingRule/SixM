@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub mod command;
+pub mod identity;
 
 /// 3: snapshot entries carry only the fields that changed since the previous
 /// snapshot sent to the same client ([`encode_snapshot`]).
@@ -691,6 +692,10 @@ pub enum Msg {
         build: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token: Option<String>,
+        /// The player's key and its signature of the server's challenge
+        /// ([`identity`]). Without it the player has no `key:` identifier.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proof: Option<identity::Proof>,
     },
     /// Both directions. `src` is set by the server (0 = the server itself).
     Event {
@@ -1140,12 +1145,30 @@ mod tests {
     }
 
     #[test]
+    fn a_hello_carries_its_proof_as_key_host_and_sig() {
+        let proof = identity::Identity::from_secret(&[1; 32]).prove("aa", "h:1");
+        let hello = Msg::Hello {
+            proto: PROTOCOL_VERSION,
+            name: "Alice".into(),
+            build: None,
+            token: None,
+            proof: Some(proof.clone()),
+        };
+        let json: Value = serde_json::from_str(&hello.encode()).unwrap();
+        assert_eq!(json["proof"]["key"], proof.key.as_str());
+        assert_eq!(json["proof"]["host"], "h:1");
+        assert_eq!(json["proof"]["sig"], proof.sig.as_str());
+        assert_eq!(Msg::decode(&hello.encode()), Some(hello));
+    }
+
+    #[test]
     fn control_messages_use_the_wire_field_names() {
         let hello = Msg::Hello {
             proto: PROTOCOL_VERSION,
             name: "Alice".into(),
             build: Some("x".into()),
             token: None,
+            proof: None,
         };
         assert_eq!(
             hello.encode(),

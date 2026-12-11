@@ -48,7 +48,7 @@ message.
 
 | `t` | Fields | Purpose |
 |---|---|---|
-| `hello` | `proto`, `name`, `build` (optional), `token` (optional) | First message. Announces the protocol version and player name |
+| `hello` | `proto`, `name`, `build` (optional), `token` (optional), `proof` (optional) | First message. Announces the protocol version and player name. `proof` is `{ key, host, sig }`, see [Player keys](#player-keys) |
 | `event` | `name`, `args` (array, optional) | Trigger a net event on the server |
 | `ping` | `ts` (number) | Latency probe. The server echoes `ts` back |
 | `seat` | `vehicle`, `seat` | Sit in `seat` of shared entity `vehicle` (`0` is the driver's), or get out with `vehicle` `0`. Shares the event budget |
@@ -93,15 +93,33 @@ refuses a `hello` whose name is empty after sanitising.
 ### Handshake
 
 1. The client opens the WebSocket and sends `hello` as its first frame. A connection that has not sent it within
-   5 seconds is rejected.
+   5 seconds is rejected. The server's upgrade response carries a `Sixm-Challenge` header, which a client with a
+   player key signs in `hello` ([Player keys](#player-keys)).
 2. The server answers `reject` when the first frame is not a `hello`, `proto` is not `5`, the name is empty after
-   sanitising, the server is full, or a resource refuses the player in its `playerConnecting` handler. A resource
+   sanitising, a `proof` does not check (`invalid player key proof`, `player key proof is for another server`),
+   there is no `proof` and the server requires one (`this server requires a player key`), one of the player's
+   identifiers is banned, the server is full, or a resource refuses the player in its `playerConnecting` handler. A resource
    may also defer the decision; an unanswered deferral is rejected after 10 seconds.
 3. Otherwise the server answers `welcome`, sends `join` to the other players, and starts including the new player in
    snapshots once it has sent its first `STATE` frame.
 
 The server closes a rejected connection with WebSocket close code `4001` and a kicked one with `4002`. A player
 dropped for a timeout or for not reading its socket is cut off without a close handshake.
+
+### Player keys
+
+A client may prove it holds an Ed25519 key, which gives the player a `key:<public key in hex>` identifier beside
+`ip:<address>`. The design and its limits are in [identity.md](identity.md).
+
+- The upgrade response carries `Sixm-Challenge`: 32 hex digits, new for each connection.
+- `proof.key` is the public key (64 hex digits), `proof.host` the `Host` header the client sent (for example
+  `play.example.com:443`, at most 255 bytes), and `proof.sig` the signature (128 hex digits) of the bytes
+  `SixM player key proof 1`, `0x00`, the challenge, `0x00`, `proof.host` in ASCII lower case.
+- The server verifies strictly (no weak keys, no altered signatures) and accepts `proof.host` when it is one of
+  `sv_playerKeyHosts`, or else `sv_listing_address`, or else the `Host` header of the request. A name without a port
+  matches any port; case does not matter.
+- A client that gets no challenge (an older server) sends no proof. A server that gets no proof gives the player
+  `ip:` only.
 
 ### Events
 

@@ -71,6 +71,7 @@ list are at <https://codingrule.github.io/SixM/>.
 | ✅ | Load testing | `sixm-client --bots 500` joins as many wandering players and prints ping and streaming figures |
 | ✅ | Launcher | A desktop app: server list with search and filters, favourites, history, direct connect, and a console (`F8`) where `connect host:port` works. Joins with SixM's own client. See [docs/launcher.md](docs/launcher.md) |
 | 🧪 | Game runtimes for development | The launcher can find, check and start LARP or the GIMZZY build of it as a **separate program** (`runtime`, `dev` in the console). Nothing of SixM runs inside them and they attach no game to SixM. Tested against a stand-in, **never against a real runtime**. See [docs/runtimes.md](docs/runtimes.md) |
+| 🧪 | Player keys | Clients prove an Ed25519 key when they join, so servers know a player as `key:…` across address changes and bans follow the key. Tested with real clients on loopback. See [docs/identity.md](docs/identity.md) |
 | ✅ | Server lists | A community list published from this repository (add a file with your address), and `sixm-master`, a live list servers announce themselves to. See [docs/server-list.md](docs/server-list.md) |
 | 🧪 | Natives from client Lua | `InvokeNative(id, signature, ...)`, with every argument checked against the signature the script wrote. SixM ships no table of natives. Tested against a stand-in for the game, **not in the game**. See [docs/natives.md](docs/natives.md) |
 | 🧪 | Embeddable client | `sixm.dll` / `libsixm.so` with a C header, for a program hooked into the game. Tested from Rust and C, **not in the game**. See [docs/embedding.md](docs/embedding.md) |
@@ -152,6 +153,7 @@ Headless client flags:
 | `--spread <metres>` | Bots start within this distance of `--pos` (default `100`) |
 | `--ramp <per second>` | How fast the bots join (default `50`) |
 | `--bot-scripts` | Bots run the server's client-side Lua too (off by default) |
+| `--key <file>` | Prove the player key in this file, creating it when missing ([docs/identity.md](docs/identity.md)) |
 
 With `--bots` the client prints one line every five seconds, for example
 `bots: 40 connected, 0 dropped | ping avg 0.3 ms, max 1 ms | each sees 39.0 player(s)`. Raise `sv_maxclients` first:
@@ -386,6 +388,7 @@ framework layer to call into.
 - [x] 64-bit model keys in the protocol (version 2)
 - [x] Load-test bots in the headless client
 - [x] Delta-compressed snapshots, protocol version 3 ([#18](https://github.com/CodingRule/SixM/issues/18)). See [docs/protocol.md](docs/protocol.md)
+- [x] Player keys: an identifier that survives an address change ([#9](https://github.com/CodingRule/SixM/issues/9)). See [docs/identity.md](docs/identity.md)
 - [ ] SixM's own in-game host: loader, script thread, native calls. See [docs/game-integration.md](docs/game-integration.md)
 - [ ] Showing remote players in the world
 - [ ] Velocity and state flags read from the game
@@ -491,6 +494,7 @@ Tests sit next to the code (`crates/*/src` and `crates/*/tests`) and run with `c
 - [Resources and manifests](docs/resources.md)
 - [Configuration (`server.cfg`)](docs/configuration.md)
 - [Hosting a server](docs/hosting.md)
+- [Player keys](docs/identity.md)
 - [GTA VI integration: status and how to help](docs/game-integration.md)
 - [The launcher](docs/launcher.md)
 - [Game runtimes for development](docs/runtimes.md)

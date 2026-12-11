@@ -21,14 +21,17 @@ use sixm_protocol::{
     Msg, COMMAND_EVENT,
 };
 use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::smooth::{Timeline, Track};
 
 pub mod game;
+pub mod key_file;
 mod smooth;
 
 pub use game::GameBridge;
+pub use sixm_protocol::identity::Identity;
 pub use sixm_protocol::{flags, EntityState, SharedEntity, DEFAULT_PORT, PROTOCOL_VERSION};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -51,6 +54,10 @@ pub struct ClientOptions {
     /// default: a script names a native by id and writes its signature itself,
     /// and a wrong one can crash the game.
     pub allow_natives: bool,
+    /// The player's key. With one, the client proves it holds it when the
+    /// server asks, and the server adds `key:<public key>` to the player's
+    /// identifiers. See [`key_file`] to keep one across runs.
+    pub identity: Option<Identity>,
 }
 
 impl Default for ClientOptions {
@@ -63,6 +70,7 @@ impl Default for ClientOptions {
             secure: false,
             run_scripts: true,
             allow_natives: false,
+            identity: None,
         }
     }
 }
@@ -198,15 +206,37 @@ impl Client {
         let url = format!("{scheme}://{}:{}/ws", options.host, options.port);
 
         let handshake = async {
-            let (socket, _) = tokio_tungstenite::connect_async(url.as_str())
+            let request = url
+                .as_str()
+                .into_client_request()
+                .map_err(|e| e.to_string())?;
+            // The proof names the host as this request sends it.
+            let host = request
+                .headers()
+                .get("host")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{}:{}", options.host, options.port));
+            let (socket, response) = tokio_tungstenite::connect_async(request)
                 .await
                 .map_err(|e| e.to_string())?;
+            let challenge = response
+                .headers()
+                .get(sixm_protocol::identity::CHALLENGE_HEADER)
+                .and_then(|v| v.to_str().ok());
+            // A server that sends no challenge does not check keys.
+            let proof = options
+                .identity
+                .as_ref()
+                .zip(challenge)
+                .map(|(identity, challenge)| identity.prove(challenge, &host));
             let (mut sink, mut stream) = socket.split();
             let hello = Msg::Hello {
                 proto: PROTOCOL_VERSION,
                 name: name.clone(),
                 build: Some(options.build.clone()),
                 token: None,
+                proof,
             };
             sink.send(Message::text(hello.encode()))
                 .await

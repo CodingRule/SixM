@@ -108,8 +108,11 @@ fn now() -> u64 {
 
 impl Launcher {
     /// Load the settings from `settings_path` and start the session thread.
-    /// Every log line and state change is passed to `sink`.
+    /// Every log line and state change is passed to `sink`. The player key
+    /// is kept beside the settings, in `player.key`.
     pub fn new(settings_path: PathBuf, sink: Sink) -> Launcher {
+        // Beside the settings: the player key, the same for every server.
+        let key_file = settings_path.with_file_name("player.key");
         let inner = Arc::new(Inner {
             settings: Mutex::new(Settings::load(&settings_path)),
             logs: settings_path
@@ -142,7 +145,7 @@ impl Launcher {
         });
         Launcher {
             inner,
-            session: Arc::new(Session::spawn(session_sink)),
+            session: Arc::new(Session::spawn(session_sink, Some(key_file))),
         }
     }
 
