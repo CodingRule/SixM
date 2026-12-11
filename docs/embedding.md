@@ -173,5 +173,9 @@ has names for natives, and `allow_raw_natives` became `allow_natives`.
 ## From Rust
 
 Rust programs skip the C layer: depend on `sixm-client`, implement `GameBridge`, and call
-`Client::connect_with_game`. The C library is a thin wrapper around exactly that. The launcher uses the same
+`Client::connect_with_game`. The C library is a thin wrapper around exactly that.
+
+`crates/sixm-host` goes one step further: it carries the client frame by frame, hands it the local player and keeps
+a character for each other player in range. A host written in Rust implements its `Game` trait and calls
+`Host::frame` once per frame. The launcher uses the same
 crate, with no bridge.

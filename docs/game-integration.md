@@ -4,7 +4,7 @@ SixM's server, Lua resources, launcher and headless client work today. SixM also
 is made of: native calls from client Lua, and a C interface for carrying the client inside a program hooked into
 the game. What it does not have is that program. Nothing of SixM has run inside the game.
 
-Status as of 2026-12-09.
+Status as of 2026-12-10.
 
 ## The short version
 
@@ -14,8 +14,9 @@ Status as of 2026-12-09.
 | Launcher: server list, search, console, connect ([launcher.md](launcher.md)) | ✅ Works. Joins servers with SixM's own client; no game behind it |
 | Native calls from client Lua ([natives.md](natives.md)) | ✅ Works against a stand-in for the game (tests). Not run in the game |
 | C interface for embedding the client ([embedding.md](embedding.md)) | ✅ Works, tested from Rust and from C. Not run in the game |
-| SixM's own in-game host (loader, script-thread hook, native invoker) | ❌ Not started |
-| Showing other players in the world | ❌ Not started |
+| In-game host, the parts that need no game: frame loop, local player handed over, a character per player in range ([`crates/sixm-host`](../crates/sixm-host/src/lib.rs)) | ✅ Works against a stand-in for the game (tests). Not run in the game |
+| SixM's own loader, script-thread hook and native invoker | ❌ Not started |
+| Showing other players in the world | ⚠️ The host keeps the characters; creating and moving one in the game is not written |
 | GTA VI on PC | ❌ No PC release |
 
 ## Everything is SixM's own
@@ -35,14 +36,17 @@ That is a choice with a cost, stated plainly:
 
 1. **A game that runs on a PC.** Not SixM's work, and there is no PC release.
 2. **SixM's own host inside that process.** A loader that gets SixM's code into the game, finds the thread scripts
-   run on, and calls natives. Not started. Tracked in [#2](https://github.com/CodingRule/SixM/issues/2).
+   run on, and calls natives. `crates/sixm-host` is the part that needs no game: it runs the client frame by frame
+   and calls a `Game` trait for everything else. The loader, the hook and the `Game` for the real game are not
+   started. Tracked in [#2](https://github.com/CodingRule/SixM/issues/2).
 3. **SixM's client in that host.** Done as a library: `sixm.dll` with a C header. The host calls one function per
    frame. See [embedding.md](embedding.md).
 4. **Reading the local player** ([#3](https://github.com/CodingRule/SixM/issues/3)). Position, heading, velocity,
    model and a few flags, every frame. The interface to hand them over exists (`sixm_client_set_state`); reading
    them from the game is the host's job.
-5. **Showing remote players.** Creating, moving and removing a character for each player the server streams. The
-   states arrive (`sixm_client_players`); nothing draws them.
+5. **Showing remote players.** Creating, moving and removing a character for each player the server streams.
+   `crates/sixm-host` decides when (in range, out of range, new model, gone) and where; the game calls that do it
+   are not written.
 6. **Game functions for scripts.** Done on SixM's side: `InvokeNative(id, signature, ...)` in client Lua. See
    [natives.md](natives.md).
 
