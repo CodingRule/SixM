@@ -217,8 +217,9 @@ impl App {
             resources.start(&name);
         }
         log.info(format!(
-            "{} is listening on port {port} (http://127.0.0.1:{port}/)",
-            server.name()
+            "{} is listening on port {port} ({})",
+            server.name(),
+            status_url(&server.host(), port)
         ));
         if !listing.masters.is_empty() {
             tokio::task::spawn_local(announce_loop(server.clone(), listing, port, log.clone()));
@@ -445,4 +446,35 @@ fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| path.display().to_string())
+}
+
+/// Where to open the status page from this machine. A server listening on
+/// every address is reached on the loopback one; one bound to a single
+/// address, such as a LAN or VPN one, only there.
+fn status_url(host: &str, port: u16) -> String {
+    let host = match host {
+        "" | "0.0.0.0" => "127.0.0.1",
+        "::" => "::1",
+        host => host,
+    };
+    // An IPv6 address, stored without brackets.
+    if host.contains(':') {
+        format!("http://[{host}]:{port}/")
+    } else {
+        format!("http://{host}:{port}/")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::status_url;
+
+    #[test]
+    fn the_status_page_link_uses_the_address_the_server_is_bound_to() {
+        assert_eq!(status_url("0.0.0.0", 30120), "http://127.0.0.1:30120/");
+        assert_eq!(status_url("127.0.0.1", 30120), "http://127.0.0.1:30120/");
+        assert_eq!(status_url("100.64.1.2", 30120), "http://100.64.1.2:30120/");
+        assert_eq!(status_url("::", 30120), "http://[::1]:30120/");
+        assert_eq!(status_url("fd7a::5", 30120), "http://[fd7a::5]:30120/");
+    }
 }
