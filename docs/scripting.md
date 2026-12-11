@@ -228,8 +228,8 @@ validation yet, so do not treat them as proof of anything.
 
 ### Voice
 
-The server passes a player's voice to the players within `sv_voicedistance` metres. Scripts decide who may
-speak:
+The server passes a player's voice to the players within `sv_voicedistance` metres, in the speaker's
+[routing bucket](#routing-buckets-server). Scripts decide who may speak:
 
 | Function | What it does |
 |---|---|
@@ -370,8 +370,9 @@ A bucket is a whole number from `0` to `4294967295`; anything else raises an err
   to the server, and the usual rules hand it to someone in its bucket on the next tick. `SetEntityOwner` refuses a
   player in another bucket.
 
-Buckets separate what is streamed, nothing else. Events, `TriggerClientEvent(-1, ...)`, chat, commands, convars and
-`GetPlayers()` still reach every player, whatever their bucket. Filter by bucket in the script when that matters.
+Buckets separate what is streamed and voice, nothing else: a player hears only voices from their own bucket.
+Events, `TriggerClientEvent(-1, ...)`, chat, commands, convars and `GetPlayers()` still reach every player,
+whatever their bucket. Filter by bucket in the script when that matters.
 Clients are not told their bucket.
 
 ```lua

@@ -2577,6 +2577,36 @@ fn voice_reaches_the_players_in_voice_range_and_nobody_else() {
 }
 
 #[test]
+fn voice_is_heard_only_in_the_speakers_routing_bucket() {
+    run(async {
+        let (server, port) = start(ServerOptions {
+            voice_range: 15.0,
+            ..options()
+        })
+        .await;
+        let (speaker, near, far) = speaker_near_and_far(port).await;
+
+        // Near is 5 m away but in another bucket: frame 1 does not reach them.
+        assert!(server.set_player_routing_bucket(near.id, 3));
+        speaker.voice(1, &[1]);
+        // The move after frame 1 reaches Far, still in the speaker's bucket:
+        // the server has handled frame 1 by then.
+        speaker.state(2, at(1.0, 0.0, 0.0));
+        far.sees_at(speaker.id, 1.0).await;
+        // Same bucket again: frame 2 does. Frames keep their order on one
+        // connection, so had frame 1 been sent it would have come first.
+        assert!(server.set_player_routing_bucket(speaker.id, 3));
+        speaker.voice(2, &[2]);
+        let heard = until("the frame from the same bucket", || {
+            Some(near.voices()).filter(|v| !v.is_empty())
+        })
+        .await;
+        assert_eq!(heard, vec![(speaker.id, 2, vec![2])]);
+        server.stop("test over").await;
+    });
+}
+
+#[test]
 fn a_muted_player_and_a_player_without_a_position_are_heard_by_nobody() {
     run(async {
         let (server, port) = start(options()).await;

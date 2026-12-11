@@ -2130,12 +2130,13 @@ impl Inner {
         };
         let frame = Bytes::from(frame);
         let st = self.state.borrow();
-        let Some(me) = st.players.get(&id).map(|p| p.state) else {
+        let Some((me, bucket)) = st.players.get(&id).map(|p| (p.state, p.routing_bucket)) else {
             return;
         };
         let max_sq = f64::from(self.voice_range) * f64::from(self.voice_range);
         for other in st.players.values() {
-            if other.id == id || !other.has_state {
+            // Only players in the speaker's routing bucket hear them.
+            if other.id == id || !other.has_state || other.routing_bucket != bucket {
                 continue;
             }
             let (dx, dy, dz) = (
