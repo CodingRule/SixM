@@ -528,7 +528,8 @@ impl Server {
     /// Seats `player` in `seat` of `vehicle` wherever they are (a script's
     /// choice, so no reach check), getting them out of any other first. The
     /// driver's seat (`0`) makes them its owner. The error says why not:
-    /// `"no such vehicle"`, `"no such player"`, `"no such seat"`, `"seat taken"`.
+    /// `"no such vehicle"`, `"no such player"`, `"no such seat"`, `"seat taken"`,
+    /// `"in another routing bucket"`.
     pub fn seat_player(&self, player: u16, vehicle: u16, seat: u8) -> Result<(), &'static str> {
         self.inner.take_seat(player, vehicle, seat, false)
     }
@@ -566,16 +567,23 @@ impl Server {
     /// Hands a shared entity to `player` (`0`: the server) and keeps it there:
     /// the automatic rules leave it alone until that player leaves, or until
     /// it is set to `0`, which lets them decide again. False when there is no
-    /// such entity or player.
+    /// such entity or player, or the player is in another routing bucket.
     pub fn set_entity_owner(&self, id: u16, player: u16) -> bool {
         let handover = {
             let mut st = self.inner.state.borrow_mut();
-            if player != 0 && !st.players.contains_key(&player) {
-                return false;
-            }
+            let bucket = match player {
+                0 => None,
+                _ => match st.players.get(&player) {
+                    Some(p) => Some(p.routing_bucket),
+                    None => return false,
+                },
+            };
             let Some(e) = st.entities.get_mut(&id) else {
                 return false;
             };
+            if bucket.is_some_and(|b| b != e.routing_bucket) {
+                return false;
+            }
             e.pinned = player != 0;
             if e.state.owner == player {
                 return true;
@@ -583,6 +591,55 @@ impl Server {
             Inner::change_owner(id, e, player)
         };
         self.inner.announce(vec![handover]);
+        true
+    }
+
+    /// The routing bucket of a joined player, `None` for an unknown one.
+    pub fn player_routing_bucket(&self, id: u16) -> Option<u32> {
+        let st = self.inner.state.borrow();
+        st.players.get(&id).map(|p| p.routing_bucket)
+    }
+
+    /// Puts a player in routing bucket `bucket`. From the next snapshot they
+    /// see only the players and entities in that bucket, and only those see
+    /// them. They leave a vehicle in another bucket, and entities they
+    /// simulate there go back to the server. False for an unknown player.
+    pub fn set_player_routing_bucket(&self, id: u16, bucket: u32) -> bool {
+        {
+            let mut st = self.inner.state.borrow_mut();
+            let Some(p) = st.players.get_mut(&id) else {
+                return false;
+            };
+            if p.routing_bucket == bucket {
+                return true;
+            }
+            p.routing_bucket = bucket;
+        }
+        self.inner.separate_buckets();
+        true
+    }
+
+    /// The routing bucket of a shared entity, `None` for an unknown one.
+    pub fn entity_routing_bucket(&self, id: u16) -> Option<u32> {
+        let st = self.inner.state.borrow();
+        st.entities.get(&id).map(|e| e.routing_bucket)
+    }
+
+    /// Puts a shared entity in routing bucket `bucket`: it leaves the
+    /// snapshots of the players in its old bucket, and players there who sit
+    /// in it or simulate it stop doing so. False for an unknown entity.
+    pub fn set_entity_routing_bucket(&self, id: u16, bucket: u32) -> bool {
+        {
+            let mut st = self.inner.state.borrow_mut();
+            let Some(e) = st.entities.get_mut(&id) else {
+                return false;
+            };
+            if e.routing_bucket == bucket {
+                return true;
+            }
+            e.routing_bucket = bucket;
+        }
+        self.inner.separate_buckets();
         true
     }
 
@@ -919,6 +976,8 @@ struct Player {
     strikes: u32,
     /// The vehicle and seat the server gave this player.
     seat: Option<(u16, u8)>,
+    /// The routing bucket: the player sees and is seen only in this one.
+    routing_bucket: u32,
     last_strike_at: Instant,
     last_seen: Instant,
     ping_sent_at: Option<Instant>,
@@ -994,6 +1053,9 @@ struct ServerEntity {
     /// A player who did not report it in time, and until when they are not
     /// given it again.
     passed_over: Option<(u16, Instant)>,
+    /// The routing bucket: only players in this one see it, sit in it or
+    /// simulate it.
+    routing_bucket: u32,
 }
 
 impl ServerEntity {
@@ -1008,6 +1070,7 @@ impl ServerEntity {
             reported: false,
             pinned: false,
             passed_over: None,
+            routing_bucket: 0,
         }
     }
 }
@@ -1306,6 +1369,46 @@ impl Inner {
         }
     }
 
+    /// After a change of routing bucket: nobody sits in a vehicle in another
+    /// bucket, and nobody simulates an entity in another bucket. Those
+    /// entities go back to the server; the rules below find them an owner in
+    /// their own bucket on the next tick.
+    fn separate_buckets(&self) {
+        let (unseat, handovers) = {
+            let mut st = self.state.borrow_mut();
+            let buckets: BTreeMap<u16, u32> = st
+                .players
+                .values()
+                .map(|p| (p.id, p.routing_bucket))
+                .collect();
+            let unseat: Vec<u16> = st
+                .players
+                .values()
+                .filter(|p| {
+                    p.seat.is_some_and(|(vehicle, _)| {
+                        st.entities
+                            .get(&vehicle)
+                            .is_some_and(|e| e.routing_bucket != p.routing_bucket)
+                    })
+                })
+                .map(|p| p.id)
+                .collect();
+            let mut handovers = Vec::new();
+            for (id, e) in st.entities.iter_mut() {
+                let owner = e.state.owner;
+                if owner != 0 && buckets.get(&owner) != Some(&e.routing_bucket) {
+                    e.pinned = false;
+                    handovers.push(Inner::change_owner(*id, e, 0));
+                }
+            }
+            (unseat, handovers)
+        };
+        for player in unseat {
+            self.leave_vehicle(player);
+        }
+        self.announce(handovers);
+    }
+
     /// The rules of docs/vehicles.md, once a tick: a silent new owner loses
     /// the entity; an unowned entity goes to the nearest player in range; an
     /// owner far from it hands it to a clearly nearer player, or to the
@@ -1324,11 +1427,11 @@ impl Inner {
             } else {
                 range / 2.0
             };
-            let placed: Vec<(u16, EntityState)> = st
+            let placed: Vec<(u16, u32, EntityState)> = st
                 .players
                 .values()
                 .filter(|p| p.has_state)
-                .map(|p| (p.id, p.state))
+                .map(|p| (p.id, p.routing_bucket, p.state))
                 .collect();
             let timeout = self.limits.owner_timeout;
             let drivers: BTreeMap<u16, u16> = st
@@ -1372,16 +1475,18 @@ impl Inner {
                 if e.pinned {
                     continue;
                 }
-                let nearest = placed
-                    .iter()
-                    .filter(|(pid, _)| Some(*pid) != skip)
-                    .map(|(pid, s)| (*pid, distance(s)))
+                // Only players in its routing bucket can simulate it.
+                let here = placed.iter().filter(|(_, b, _)| *b == e.routing_bucket);
+                let nearest = here
+                    .clone()
+                    .filter(|(pid, _, _)| Some(*pid) != skip)
+                    .map(|(pid, _, s)| (*pid, distance(s)))
                     .filter(|(_, d)| unlimited || *d <= range)
                     .min_by(|a, b| a.1.total_cmp(&b.1));
-                let mine = placed
-                    .iter()
-                    .find(|(pid, _)| *pid == owner)
-                    .map(|(_, s)| distance(s));
+                let mine = here
+                    .clone()
+                    .find(|(pid, _, _)| *pid == owner)
+                    .map(|(_, _, s)| distance(s));
                 let to = match (owner, mine, nearest) {
                     (0, _, Some((pid, _))) => pid,
                     (0, _, None) => continue,
@@ -1424,6 +1529,9 @@ impl Inner {
             };
             if p.seat == Some((vehicle, seat)) {
                 return Ok(());
+            }
+            if p.routing_bucket != e.routing_bucket {
+                return Err("in another routing bucket");
             }
             if check_reach {
                 let (dx, dy, dz) = (
@@ -1822,6 +1930,7 @@ impl Inner {
                     last_seq: 0,
                     strikes: 0,
                     seat: None,
+                    routing_bucket: 0,
                     last_strike_at: now,
                     last_seen: now,
                     ping_sent_at: None,
@@ -2021,12 +2130,13 @@ impl Inner {
         };
         let frame = Bytes::from(frame);
         let st = self.state.borrow();
-        let Some(me) = st.players.get(&id).map(|p| p.state) else {
+        let Some((me, bucket)) = st.players.get(&id).map(|p| (p.state, p.routing_bucket)) else {
             return;
         };
         let max_sq = f64::from(self.voice_range) * f64::from(self.voice_range);
         for other in st.players.values() {
-            if other.id == id || !other.has_state {
+            // Only players in the speaker's routing bucket hear them.
+            if other.id == id || !other.has_state || other.routing_bucket != bucket {
                 continue;
             }
             let (dx, dy, dz) = (
@@ -2106,20 +2216,23 @@ impl Inner {
         let lone = st.players.len() < 2;
         // A lone player sees nobody, but may still need the one empty snapshot
         // that despawns a neighbour who just left.
-        let visible: Vec<(u16, EntityState)> = if lone {
+        let visible: Vec<(u16, u32, EntityState)> = if lone {
             Vec::new()
         } else {
             st.players
                 .values()
                 .filter(|p| p.has_state)
-                .map(|p| (p.id, p.state))
+                .map(|p| (p.id, p.routing_bucket, p.state))
                 .collect()
         };
         let unlimited = self.stream_distance <= 0.0; // never NaN: checked in `Server::new`
         let max_sq = f64::from(self.stream_distance) * f64::from(self.stream_distance);
 
-        let shared: Vec<(u16, SharedEntity)> =
-            st.entities.iter().map(|(id, e)| (*id, e.state)).collect();
+        let shared: Vec<(u16, u32, SharedEntity)> = st
+            .entities
+            .iter()
+            .map(|(id, e)| (*id, e.routing_bucket, e.state))
+            .collect();
         let near = |me: &EntityState, x: f32, y: f32, z: f32| {
             let (dx, dy, dz) = (
                 f64::from(x) - f64::from(me.x),
@@ -2136,27 +2249,33 @@ impl Inner {
             entities.clear();
             // With culling on, a player who has not reported a position yet is
             // not "anywhere", so nothing is in range of them.
+            // Only what is in the player's routing bucket.
+            let bucket = p.routing_bucket;
             if unlimited || p.has_state {
                 let me = p.state;
                 players.extend(
                     visible
                         .iter()
-                        .filter(|(id, other)| *id != p.id && near(&me, other.x, other.y, other.z))
-                        .map(|(id, other)| (*id, other)),
+                        .filter(|(id, b, other)| {
+                            *id != p.id && *b == bucket && near(&me, other.x, other.y, other.z)
+                        })
+                        .map(|(id, _, other)| (*id, other)),
                 );
                 entities.extend(
                     shared
                         .iter()
-                        .filter(|(_, e)| e.owner == p.id || near(&me, e.x, e.y, e.z))
-                        .map(|(id, e)| (*id, e)),
+                        .filter(|(_, b, e)| {
+                            *b == bucket && (e.owner == p.id || near(&me, e.x, e.y, e.z))
+                        })
+                        .map(|(id, _, e)| (*id, e)),
                 );
             } else {
                 // Its owner always gets it, to start from and to see it is still theirs.
                 entities.extend(
                     shared
                         .iter()
-                        .filter(|(_, e)| e.owner == p.id)
-                        .map(|(id, e)| (*id, e)),
+                        .filter(|(_, b, e)| *b == bucket && e.owner == p.id)
+                        .map(|(id, _, e)| (*id, e)),
                 );
             }
             if players.is_empty() && entities.is_empty() && p.baseline.is_empty() {

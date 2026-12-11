@@ -800,6 +800,20 @@ fn model_key(value: &Value) -> Option<u64> {
     }
 }
 
+/// A routing bucket as scripts pass it: a whole number from 0 to 2^32 - 1.
+fn routing_bucket(value: &Value, function: &str) -> mlua::Result<u32> {
+    let number = match value {
+        Value::Integer(i) => Some(*i),
+        Value::Number(n) if n.fract() == 0.0 && n.abs() < 1e18 => Some(*n as i64),
+        _ => None,
+    };
+    number.and_then(|n| u32::try_from(n).ok()).ok_or_else(|| {
+        mlua::Error::runtime(format!(
+            "{function}: the bucket must be a whole number from 0 to 4294967295"
+        ))
+    })
+}
+
 /// An entity id as scripts pass it.
 fn entity_id(value: &Value) -> Option<u16> {
     u16::try_from(player_id(value)).ok().filter(|id| *id != 0)
@@ -914,6 +928,16 @@ fn register_entities(inner: &Rc<Inner>, lua: &Lua, resource: &str) -> mlua::Resu
     native!("RemovePlayerFromVehicle", |m, _lua, player, Value| Ok(
         u16::try_from(player_id(&player)).is_ok_and(|p| m.server.unseat_player(p))
     ));
+    native!("GetEntityRoutingBucket", |m, _lua, id, Value| Ok(
+        entity_id(&id).and_then(|id| m.server.entity_routing_bucket(id))
+    ));
+    native!(
+        "SetEntityRoutingBucket",
+        |m, _lua, (id, bucket), (Value, Value)| {
+            let bucket = routing_bucket(&bucket, "SetEntityRoutingBucket")?;
+            Ok(entity_id(&id).is_some_and(|id| m.server.set_entity_routing_bucket(id, bucket)))
+        }
+    );
     native!("SetEntityOwner", |m, _lua, (id, player), (Value, Value)| {
         let player = u16::try_from(player_id(&player)).unwrap_or(u16::MAX);
         Ok(entity_id(&id).is_some_and(|id| m.server.set_entity_owner(id, player)))
@@ -953,6 +977,19 @@ fn register_natives(inner: &Rc<Inner>, lua: &Lua) -> mlua::Result<()> {
     native!("GetPlayerPing", |m, _lua, id, Value| Ok(m
         .player(player_id(&id))
         .map_or(-1, |p| p.ping)));
+    native!("GetPlayerRoutingBucket", |m, _lua, id, Value| Ok(
+        u16::try_from(player_id(&id))
+            .ok()
+            .and_then(|id| m.server.player_routing_bucket(id))
+    ));
+    native!(
+        "SetPlayerRoutingBucket",
+        |m, _lua, (id, bucket), (Value, Value)| {
+            let bucket = routing_bucket(&bucket, "SetPlayerRoutingBucket")?;
+            Ok(u16::try_from(player_id(&id))
+                .is_ok_and(|id| m.server.set_player_routing_bucket(id, bucket)))
+        }
+    );
     native!("GetPlayerEndpoint", |m, _lua, id, Value| Ok(m
         .player(player_id(&id))
         .map(|p| p.endpoint)));

@@ -154,7 +154,7 @@ typedef struct sixm_callbacks {
     /* The local player sits in `seat` of `vehicle` now; `vehicle` 0: nowhere. */
     void (*seated)(void* user, uint16_t vehicle, uint8_t seat);
     /* A seat request was refused: "no such vehicle", "no such seat",
-       "too far" or "seat taken". */
+       "too far", "seat taken" or "in another routing bucket". */
     void (*seat_refused)(void* user, uint16_t vehicle, uint8_t seat, const char* reason);
     /* One frame of another player's voice: `length` bytes of encoded audio,
        valid only during the call. `seq` counts that player's frames and wraps;

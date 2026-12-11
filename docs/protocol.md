@@ -70,7 +70,7 @@ nothing uses it yet.
 | `own` | `id`, `epoch` | The client now simulates shared entity `id`. It starts from that entity's state in the next snapshot and reports it in `ENTITY_STATE` frames carrying `epoch` |
 | `disown` | `id` | The client no longer simulates shared entity `id` |
 | `seated` | `vehicle`, `seat` | Where this player sits now; `vehicle` `0` means nowhere. Sent after a granted `seat`, when a script seats or unseats the player, and when their vehicle goes away |
-| `seat_refused` | `vehicle`, `seat`, `reason` | A `seat` request was refused: `"no such vehicle"`, `"no such seat"` (seats are 0 to 15), `"too far"` (further than `sv_entityReach`) or `"seat taken"` |
+| `seat_refused` | `vehicle`, `seat`, `reason` | A `seat` request was refused: `"no such vehicle"`, `"no such seat"` (seats are 0 to 15), `"too far"` (further than `sv_entityReach`), `"seat taken"` or `"in another routing bucket"` (the player and the vehicle are in different routing buckets) |
 
 Fields of `welcome`:
 
@@ -291,7 +291,8 @@ A snapshot holds only the entities relevant to the receiving client:
 - The server does not decode the audio. Every client of a server has to agree on the encoding; SixM does not
   fix one yet, and ships no code that records, encodes or plays sound.
 - A frame goes to the players within `voiceRange` of the speaker, measured between the positions both last
-  reported. A speaker or listener who has not reported a position is in range of nobody.
+  reported, and in the speaker's routing bucket. A speaker or listener who has not reported a position is in
+  range of nobody.
 - 60 `VOICE` frames a second are accepted, bursts to 120; the rest are dropped. A listener with more than
   1 MB queued misses frames instead of hearing them late.
 - An empty or oversized `VOICE` frame is a strike. With voice turned off (`sv_voicedistance 0`) the server
