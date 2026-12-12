@@ -113,7 +113,7 @@ def collect():
     return servers, errors
 
 
-SITE_URL = "https://codingrule.github.io/SixM/"
+SITE_URL = "https://derpyleader.github.io/SixM/"
 STATIC = {".css", ".js", ".svg", ".png", ".txt", ".ico"}
 
 
