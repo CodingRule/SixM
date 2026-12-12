@@ -1,7 +1,7 @@
 # The community server list
 
 Every `.json` file in this folder is one SixM server. Together they are the list the SixM launcher shows by default,
-published at <https://codingrule.github.io/SixM/servers/>.
+published at <https://derpyleader.github.io/SixM/servers/>.
 
 This is a stopgap until SixM has an official live list. It is deliberately simple: a file with your address.
 

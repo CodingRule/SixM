@@ -7,7 +7,7 @@ use sixm_master::{clean_text, join_address, split_address};
 
 /// Master lists a fresh install reads: the community list published from the
 /// SixM repository (`servers/` there; see `docs/server-list.md`).
-pub const DEFAULT_MASTERS: &[&str] = &["https://codingrule.github.io/SixM/servers.json"];
+pub const DEFAULT_MASTERS: &[&str] = &["https://derpyleader.github.io/SixM/servers.json"];
 
 const MAX_FAVORITES: usize = 200;
 const MAX_HISTORY: usize = 30;
@@ -70,6 +70,12 @@ impl Settings {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
+        // Migrate the previous built-in list before tidy deduplicates saved URLs.
+        for master in &mut settings.masters {
+            if master == "https://codingrule.github.io/SixM/servers.json" {
+                *master = DEFAULT_MASTERS[0].to_owned();
+            }
+        }
         settings.tidy();
         settings
     }
@@ -172,6 +178,28 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn migrate_the_old_community_list_without_losing_custom_lists() {
+        let current = "https://derpyleader.github.io/SixM/servers.json";
+        assert_eq!(Settings::default().masters, [current]);
+        let path = std::env::temp_dir().join(format!("sixm-list-{}.json", std::process::id()));
+        let custom = "https://example.org/servers.json";
+        let mut settings = Settings {
+            masters: vec![
+                custom.into(),
+                "https://codingrule.github.io/SixM/servers.json".into(),
+                current.into(),
+            ],
+            ..Settings::default()
+        };
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).masters, [custom, current]);
+        settings.masters.clear();
+        settings.save(&path).unwrap();
+        assert!(Settings::load(&path).masters.is_empty());
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn a_missing_or_broken_file_gives_the_defaults() {

@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <b><a href="https://codingrule.github.io/SixM/">Website</a></b> &nbsp;·&nbsp;
+  <b><a href="https://derpyleader.github.io/SixM/">Website</a></b> &nbsp;·&nbsp;
   <b><a href="https://discord.gg/PnhYQFfXGn">Discord</a></b> &nbsp;·&nbsp;
   <b><a href="#quick-start">Quick start</a></b> &nbsp;·&nbsp;
   <b><a href="#your-first-resource">First resource</a></b> &nbsp;·&nbsp;
@@ -53,7 +53,7 @@ If anyone from [gtagta.com](https://gtagta.com/) or [portwatch-sixm.xyz](https:/
 collab, I'm down for it.
 
 **Come and talk:** the SixM Discord is at <https://discord.gg/PnhYQFfXGn>. The website and the community server
-list are at <https://codingrule.github.io/SixM/>.
+list are at <https://derpyleader.github.io/SixM/>.
 
 ## What works today
 
